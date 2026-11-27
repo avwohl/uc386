@@ -786,14 +786,24 @@ def run(
         find-first (AH=0x4E/0x4F) and DOSLFN find (AX=714E/714F) so
         both APIs enumerate identically — the only difference is the
         result buffer layout, not which entries are seen."""
+        import fnmatch as _fnm
+
+        def _split(k: str):
+            k = k.replace("/", "\\")
+            i = k.rfind("\\")
+            return k[:i].lower(), k[i + 1:]
+        _mdir, _mbase = _split(mask)
+
         def _m(name: str) -> bool:
-            if mask in ("*", "*.*"):
+            # DOS pattern: '*' and '?' in the last component, the parent
+            # directory compared as it is; "*.*" and "*" match every name.
+            _edir, _ebase = _split(name)
+            if _edir != _mdir:
+                return False
+            if _mbase in ("*", "*.*"):
                 return True
-            if mask.startswith("*.") and "." in mask:
-                return name.lower().endswith("." + mask[2:].lower())
-            if mask.endswith("\\*.*") or mask.endswith("/*.*"):
-                return True
-            return name.lower() == mask.lower()
+            return _fnm.fnmatchcase(_ebase.lower(),
+                                    _mbase.lower().replace("[", "[[]"))
         def _has_basename(key: bytes) -> bool:
             # A drive root (`C:\`) canonicalises to a key with nothing
             # after the separator. It is a directory, but it is not an
@@ -831,7 +841,9 @@ def run(
         if not vdta_addr[0]:
             return
         base = key.replace(b"/", b"\\").rsplit(b"\\", 1)[-1]
-        uc.mem_write(vdta_addr[0] + 21, bytes([0x10 if is_dir else 0x00]))
+        size = 0 if is_dir else len(vfiles.get(key, b""))
+        uc.mem_write(vdta_addr[0] + 21, bytes([0x10 if is_dir else 0x20]))
+        uc.mem_write(vdta_addr[0] + 22, struct.pack("<HHI", 0, 0, size))
         uc.mem_write(vdta_addr[0] + 30, base[:12] + b"\x00")
 
     def _lfn_write_find_data(addr: int, ent: tuple) -> None:
@@ -1813,9 +1825,12 @@ def run(
                 return
             mask = _mask_raw.decode("ascii", errors="replace")
             entries = _find_candidates(mask)
+            if not (uc.reg_read(UC_X86_REG_ECX) & 0x10):
+                entries = [e for e in entries if not e[1]]
             eflags = uc.reg_read(UC_X86_REG_EFLAGS)
             if not entries:
                 uc.reg_write(UC_X86_REG_EFLAGS, eflags | 1)
+                uc.reg_write(UC_X86_REG_EAX, (uc.reg_read(UC_X86_REG_EAX) & ~0xFFFF) | 2)
                 return
             # Pop the first; queue the rest for find-next.
             first, is_dir = entries[0]
@@ -1828,6 +1843,7 @@ def run(
             eflags = uc.reg_read(UC_X86_REG_EFLAGS)
             if not vfind_state:
                 uc.reg_write(UC_X86_REG_EFLAGS, eflags | 1)
+                uc.reg_write(UC_X86_REG_EAX, (uc.reg_read(UC_X86_REG_EAX) & ~0xFFFF) | 18)
                 return
             next_name, is_dir = vfind_state.pop(0)
             _dta_write_entry(uc, next_name, is_dir)
