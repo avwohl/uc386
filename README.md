@@ -71,8 +71,11 @@ sudo apt-get install -y python3 python3-venv nasm    # Debian/Ubuntu
 git clone https://github.com/avwohl/uc386 && cd uc386
 python3 -m venv .venv && . .venv/bin/activate
 pip install pytest unicorn upyle -e .
-pytest tests/          # 498 passed, 1 skipped
+python3 -m pytest tests/
 ```
+
+The regular CI workflow also runs the [uc80 program tests](docs/optimizer_testing.md).
+That job builds each C program with uc386 and checks its output in the DOS emulator.
 
 To co-develop the frontend or the optimizer, clone them as siblings
 and install those editable too — see

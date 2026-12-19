@@ -3,13 +3,31 @@
 Notable changes to uc386. Releases before 0.2.5 are described on the
 [GitHub releases page](https://github.com/avwohl/uc386/releases).
 
-## Unreleased
+## 0.3.0 — 2026-12-19
+
+### Fixed
+
+- Apply C integer conversions to signed and unsigned operands before
+  the compiler folds expressions or selects instructions. This corrects
+  comparisons of 64-bit variables and conditional expressions with different
+  integer types.
+- Preserve a constant offset in a static pointer to a string literal.
+- Accept a string address in a static 32-bit integer after an explicit cast.
+  This also works for adjacent string literals.
+- Set the program segment prefix and the environment after large DOS images.
+- Correct the DOS file search results for wildcards and file attributes.
+
+### Tests
+
+- Run the [uc80 programs](docs/optimizer_testing.md) with uc386 on pushes
+  and pull requests to `main`. Compare each result with the uc80 reference.
+- Use uc_core 0.6.0 or later for the shared AST optimizer. Test one
+  additional pass at a time. Keep these passes off by default.
 
 ### Changed
 
-- `pyproject.toml` no longer has the `<0.5` upper limit on `uc_core`. It has
-  floors only. The `pypi-bounds` workflow resolves from PyPI each week, and
-  finds a `uc_core` release that breaks uc386.
+- Remove the upper limit on the version of `uc_core`. Each week, the
+  `pypi-bounds` workflow tests uc386 with dependencies from PyPI.
 - CI uses Python `3.x` (the newest release) in place of 3.12 and 3.13, and
   the latest DJGPP release in place of v3.4.
 

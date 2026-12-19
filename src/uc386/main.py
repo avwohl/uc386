@@ -2,7 +2,7 @@
 """uc386 - C23 compiler for i386/MS-DOS.
 
 Driver: preprocess + lex + parse + AST-optimize via uc_core, then pass
-to the uc386 backend. The backend is currently a stub.
+to the uc386 backend.
 """
 
 import argparse
@@ -13,9 +13,11 @@ from uc_core.frontend import parse as _frontend_parse
 from uc_core import ast as ast_module
 from uc_core.preprocessor import Preprocessor, PreprocessorError, Macro
 from uc_core.ast_optimizer import ASTOptimizer
+from uc_core import passes
 from uc_core.type_config import TypeConfig, WATCOM_FLAT32
 
-from .codegen import CodeGenerator
+from .codegen import CodeGenerator, CodegenError
+from .optimizations import CONTROLS, LOCAL
 
 I386_DOS_PREDEFINES = {
     "__UC386__": "1",
@@ -323,7 +325,46 @@ def _mangle_static_globals(unit, prefix: str) -> None:
         walk(d, frozenset())
 
 
-def main() -> int:
+def generate(unit, optimizer, module, control=None, *, peephole=True):
+    """Generate user assembly with one optional pass for a paired test."""
+    local = set()
+    if optimizer is not None and control:
+        if control in LOCAL:
+            if passes.ordinary_unit(unit):
+                local.add(control)
+        else:
+            unit = passes.run(unit, optimizer, {control}, inline_cost=lambda fn, calls: calls == 1)
+    gen = CodeGenerator(module_name=module, peephole=peephole, local_passes=local)
+    return gen, gen.generate(unit)
+
+
+def finish_assembly(code, *, no_asm_dce=False, no_embed_runtime=False, no_peephole=False):
+    """Select runtime routines and apply the assembly passes."""
+    if not no_asm_dce:
+        from upeep386 import dce as asm_dce
+        code = asm_dce(code)
+    # Embed libc into the asm at compile time so subsequent
+    # peephole + asm DCE passes optimize across user + runtime.
+    # Without this, libc functions never get peephole'd and any
+    # cascade DCE through libc is missed. (When --no-embed-runtime
+    # is set, output is user-only; dos_emu bundles at runtime.)
+    if not no_embed_runtime:
+        from uc386.dos_emu import bundle_text
+        code = bundle_text(code)
+        # Re-run peephole over the combined asm so libc functions
+        # benefit from the same optimization passes user code does.
+        if not no_peephole:
+            from upeep386 import optimize as peephole_optimize
+            code = peephole_optimize(code)
+        # Re-run asm DCE to catch cascades: libc functions whose
+        # only callers were dropped by the user-side DCE, or that
+        # peephole exposed as unreachable.
+        if not no_asm_dce:
+            code = asm_dce(code)
+    return code
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="uc386", description="C23 compiler for i386/MS-DOS")
     ap.add_argument("input", nargs="+", help="Input C source file(s)")
     ap.add_argument("-o", "--output", help="Output assembly file (default: input.asm)")
@@ -340,11 +381,11 @@ def main() -> int:
                     help="enable the K&R / implicit-int source pre-pass "
                          "(pre-ANSI sources). Off by default — modern code "
                          "pays no cost.")
-    ap.add_argument("--no-ast-optimize", action="store_true")
-    ap.add_argument("--no-peephole", action="store_true",
-                    help="Disable asm-level peephole optimization")
-    ap.add_argument("--no-asm-dce", action="store_true",
-                    help="Disable post-codegen asm dead-code elimination")
+    ap.add_argument("--no-ast-optimize", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--test-pass",
+                    choices=sorted(CONTROLS), help=argparse.SUPPRESS)
+    ap.add_argument("--no-peephole", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--no-asm-dce", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--no-embed-runtime", action="store_true",
                     help="Don't embed libc runtime into output asm. "
                          "When disabled, output is user-only with extern "
@@ -358,7 +399,7 @@ def main() -> int:
                     help="long long width in bits (default: 64)")
     ap.add_argument("--ptr", dest="ptr_bits", type=int, choices=[32],
                     help="pointer width in bits (default: 32 — flat-32 only)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     type_config = TypeConfig(
         char_size=WATCOM_FLAT32.char_size,
@@ -480,33 +521,15 @@ def main() -> int:
                 )
             unit._vector_typedef_names = merged_vector_names
 
+        optimizer = None
         if not args.no_ast_optimize:
-            unit = ASTOptimizer(3, type_config=type_config).optimize(unit)
-
-        gen = CodeGenerator(module_name=input_paths[0].stem,
-                            peephole=not args.no_peephole)
-        code = gen.generate(unit)
-        if not args.no_asm_dce:
-            from upeep386 import dce as asm_dce
-            code = asm_dce(code)
-        # Embed libc into the asm at compile time so subsequent
-        # peephole + asm DCE passes optimize across user + runtime.
-        # Without this, libc functions never get peephole'd and any
-        # cascade DCE through libc is missed. (When --no-embed-runtime
-        # is set, output is user-only; dos_emu bundles at runtime.)
-        if not args.no_embed_runtime:
-            from uc386.dos_emu import bundle_text
-            code = bundle_text(code)
-            # Re-run peephole over the combined asm so libc functions
-            # benefit from the same optimization passes user code does.
-            if not args.no_peephole:
-                from upeep386 import optimize as peephole_optimize
-                code = peephole_optimize(code)
-            # Re-run asm DCE to catch cascades: libc functions whose
-            # only callers were dropped by the user-side DCE, or that
-            # peephole exposed as unreachable.
-            if not args.no_asm_dce:
-                code = asm_dce(code)
+            optimizer = ASTOptimizer(3, type_config=type_config)
+            unit = optimizer.optimize(unit)
+        gen, code = generate(unit, optimizer, input_paths[0].stem, args.test_pass,
+                             peephole=not args.no_peephole)
+        code = finish_assembly(code, no_asm_dce=args.no_asm_dce,
+                               no_embed_runtime=args.no_embed_runtime,
+                               no_peephole=args.no_peephole)
         output_path.write_text(code)
 
         if args.verbose:
@@ -517,7 +540,7 @@ def main() -> int:
                     print(f"    {name}: {count}")
         return 0
 
-    except PreprocessorError as e:
+    except (PreprocessorError, CodegenError, ValueError) as e:
         print(f"uc386: {e}", file=sys.stderr)
         return 1
 

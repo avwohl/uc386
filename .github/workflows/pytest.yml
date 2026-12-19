@@ -83,3 +83,50 @@ jobs:
       # addons/ to CI guards future addon-side test additions
       # without forcing CI to compile large upstream sources.
       run: pytest tests/ addons/ -v --tb=short
+
+  uc80-programs:
+    name: Run all uc80 programs with uc386
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: avwohl/uc80
+          path: .uc80
+          sparse-checkout: bench
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install uc386 and the DOS emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+          python -m pip install --upgrade pip
+          python -m pip install pytest unicorn \
+            "uc_core @ git+https://github.com/avwohl/uc_core@main" \
+            "upeep386 @ git+https://github.com/avwohl/upeep386@main" -e .
+      - name: Cache source archives and loop inputs
+        uses: actions/cache@v6
+        with:
+          path: |
+            .uc80/bench/_work/early/*.tar.gz
+            .uc80/bench/_work/early/expanded/archives
+            .uc80/bench/_work/early/sources/loop-ir
+          key: uc80-sources-${{ hashFiles('.uc80/bench/early_unix/ports.py', '.uc80/bench/modern/__init__.py', '.uc80/bench/expansion/__init__.py', '.uc80/bench/check_loop_ir.py') }}
+      - name: Compile and run the full inventory
+        env:
+          UC80_CHECKOUT: .uc80
+        run: python -m pytest ci/test_checks.py ci/uc80_programs.py -q -rx --tb=short --junitxml=uc80-results.xml
+      - name: Save the result of each program
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uc386-uc80-results
+          path: uc80-results.xml
+          if-no-files-found: error

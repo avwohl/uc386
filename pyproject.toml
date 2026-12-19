@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uc386"
-version = "0.2.6"
+version = "0.3.0"
 description = "C23 compiler targeting x86-32 (i386) and MS-DOS"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -16,12 +16,8 @@ license = "GPL-3.0-or-later"
 # lowers its floor, this can follow it back down.
 requires-python = ">=3.11"
 dependencies = [
-    # A floor only, no upper limit (no pins to a specific version).
-    # uc_core 0.4.0 renamed TranslationUnit.declarations -> .items, and
-    # codegen.py uses .items, so a uc_core below 0.4 cannot work. When a
-    # later uc_core breaks uc386, fix uc386 and raise the floor; the
-    # pypi-bounds workflow resolves from PyPI each week and finds the break.
-    "uc_core>=0.4.2",
+    # The shared typed optimizer and loop analysis require uc_core 0.6.
+    "uc_core>=0.6.0",
     "uplox>=3.3.0",
     "upeep386>=0.2.1",
 ]

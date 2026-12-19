@@ -86,7 +86,8 @@ def test_doom_boots_to_wad_load(doom_bin: Path) -> None:
     sys.path.insert(0, str(REPO_ROOT / "src"))
     from uc386.dos_emu import run
 
-    res = run(doom_bin, timeout_seconds=10.0,
+    # The program reads HOME before it checks for the data files.
+    res = run(doom_bin, env={"HOME": "C:\\"}, timeout_seconds=10.0,
               instruction_limit=2_000_000_000)
     assert not res.timed_out, "DOOM hit the dos_emu timeout"
     assert res.error is None, f"dos_emu reported error: {res.error}"

@@ -108,8 +108,10 @@ import dataclasses
 
 from uc_core import ast
 from uc_core import ast_legacy as _ltypes
+from uc_core import integer_types
+from uc_core.type_config import WATCOM_FLAT32
 from uc_core._const import (
-    int_value, int_flags, make_int_lit, float_value, char_value,
+    int_value, make_int_lit, float_value, char_value,
 )
 from uc_core.codegen_helpers import (
     ResolvedType, resolve_type_from_decl, resolve_base_type,
@@ -529,7 +531,10 @@ def _try_simple_int_fold(expr) -> int | None:
 class CodeGenerator:
     """i386/MS-DOS backend."""
 
-    def __init__(self, module_name: str = "main", peephole: bool = True):
+    def __init__(self, module_name: str = "main", peephole: bool = True, *,
+                 local_passes=frozenset()):
+        self.local_passes = local_passes
+        self.loop_ir = "loop-ir" in local_passes
         self.module_name = module_name
         self.peephole_enabled = peephole
         # Statistics from the most recent peephole pass; populated by
@@ -618,6 +623,10 @@ class CodeGenerator:
         # Top-level `int x, y, z;` parses as a single DeclarationList
         # whose `declarations` are the individual VarDecls. Flatten so
         # the rest of `generate()` can iterate uniformly.
+        if self.local_passes:
+            from uc_core.volatility import VolatileInfo
+            self.volatility = VolatileInfo(unit)
+            self.volatile_names = self.volatility.all_names()
         top_decls = list(self._flatten_decls(unit.items))
         # Pre-scan for typedef declarations so resolve_base_type can
         # expand TypedefNameSpec references to their underlying type
@@ -1386,19 +1395,16 @@ class CodeGenerator:
             if label_diff is not None:
                 directive = self._DATA_DIRECTIVE[self._size_of(ty)]
                 return [f"        {directive}      {label_diff}"]
-            # `(int)"string"` / `(int)&global` — period code (DOOM
-            # m_misc.c chatmacro defaults) stores pointer-typed values
-            # in int fields by explicit cast. On i386 with `int` and
-            # pointer both 4-wide, lay down the string/symbol label as
-            # the integer value. Width-mismatch (sub-int slot) falls
-            # through to the const_eval path which raises.
+            # A four-byte integer can hold an address on this target.
+            # Resolve both single and adjacent string literals after a cast.
             if self._size_of(ty) == 4:
                 stripped = init
                 while isinstance(stripped, ast.Cast):
                     stripped = stripped.expr
-                if isinstance(stripped, ast.StringLiteral):
-                    label = self._intern_string(stripped.value)
-                    return [f"        dd      {label}"]
+                if isinstance(stripped, (ast.StringLiteral, list)):
+                    address = self._resolve_static_addr(stripped, name)
+                    if address is not None:
+                        return [f"        dd      {address[0]}"]
                 if (
                     isinstance(stripped, ast.UnaryOp)
                     and _opt(stripped) == "&"
@@ -1538,21 +1544,6 @@ class CodeGenerator:
                 )
                 label = self._intern_string(joined)
                 return [f"        dd      {label}"]
-            # `"foo" + 1` — string literal address arithmetic. Emit the
-            # interned string's label plus the integer offset.
-            if (
-                isinstance(init, ast.BinaryOp)
-                and _opt(init) in ("+", "-")
-                and isinstance(init.left, ast.StringLiteral)
-            ):
-                label = self._intern_string(init.int_value(left))
-                offset = self._const_eval(init.right, name)
-                if _opt(init) == "-":
-                    offset = -offset
-                if offset == 0:
-                    return [f"        dd      {label}"]
-                sign = "+" if offset > 0 else "-"
-                return [f"        dd      {label} {sign} {abs(offset)}"]
             # `arr + N`, `&arr[0] + N`, `&v.m + N` etc. — any address
             # expression that resolves to a static label via the
             # `_resolve_static_addr` walker. Catches bare-name array
@@ -2982,7 +2973,9 @@ class CodeGenerator:
                     if e.name.text in self._func_return_types:
                         return True
                     return False
-                if isinstance(e, ast.StringLiteral):
+                if isinstance(e, ast.StringLiteral) or (
+                    isinstance(e, list) and e and all(isinstance(p, ast.StringLiteral) for p in e)
+                ):
                     return True
                 if (
                     isinstance(e, ast.UnaryOp)
@@ -3669,6 +3662,12 @@ class CodeGenerator:
 
     def _function(self, fn: ast.FunctionDef) -> list[str]:
         ctx = _FuncCtx()
+        if self.local_passes - {"loop-ir"}:
+            from .optimizations import prepare
+            prepare(self, fn, ctx)
+        if self.loop_ir:
+            from uc_core.ast_ops import address_taken_names
+            ctx.escaped = address_taken_names(fn.body, taint_all=True)
         ctx.return_type = fn.return_type
         ctx.func_name = fn.name
         ctx._codegen_ref = self
@@ -6052,14 +6051,6 @@ class CodeGenerator:
         else:  # !=
             value = 0 if same else 1
         return make_int_lit(value)
-        if isinstance(t, _ltypes.StructType):
-            return self._struct_sizes[self._resolve_struct_name(t)]
-        if isinstance(t, _ltypes.EnumType):
-            return 4
-        if isinstance(t, _ltypes.ComplexType):
-            # `_Complex T` is laid out as two T's (real, imag).
-            return 2 * self._COMPLEX_BASE_SIZES.get(t.base_type, 8)
-        raise CodegenError(f"sizeof not supported for {type(t).__name__}")
 
     def _resolve_struct_name(self, t: _ltypes.StructType) -> str:
         """Return a registry key for `t`, registering its layout if needed.
@@ -6648,6 +6639,20 @@ class CodeGenerator:
         if isinstance(t, _ltypes.EnumType):
             return True
         return False
+
+    def _common_unsigned(self, left, right):
+        """Use the same promoted types for folding and instruction selection."""
+        def operand(t):
+            if isinstance(t, _ltypes.EnumType):
+                return "int", True
+            if isinstance(t, _ltypes.BasicType) and t.name in (
+                    "char", "short", "int", "long", "long long", "int128", "bool", "_Bool"):
+                return integer_types.promote(WATCOM_FLAT32, t.name, self._is_unsigned(t))
+            return None
+        a, b = operand(left), operand(right)
+        if a is None or b is None:
+            return self._is_unsigned(left) or self._is_unsigned(right)
+        return integer_types.common_type(WATCOM_FLAT32, a, b)[1]
 
     def _is_unsigned_after_promotion(self, t: _ltypes.TypeNode) -> bool:
         """C usual arithmetic conversions: unsigned char/short are
@@ -7708,7 +7713,7 @@ class CodeGenerator:
         op = _opt(expr)
         lt = self._type_of(expr.left, ctx)
         rt = self._type_of(expr.right, ctx)
-        unsigned = self._is_unsigned(lt) or self._is_unsigned(rt)
+        unsigned = self._common_unsigned(lt, rt)
 
         # Materialize both as 16-byte values on the stack so we can
         # address them by ESP-offset.
@@ -10168,6 +10173,11 @@ class CodeGenerator:
         return out
 
     def _for(self, stmt: ast.ForStmt, ctx: _FuncCtx) -> list[str]:
+        if self.loop_ir:
+            from .ir_loops import emit
+            code = emit(self, ctx, stmt)
+            if code is not None:
+                return code
         # `for (int i = ...)` declares i in a scope wrapping init + body
         # — collect_locals pushed the same way, so a sibling `for (int i)`
         # later won't collide.
@@ -13798,57 +13808,11 @@ class CodeGenerator:
         if isinstance(expr, ast.Identifier):
             return self._identifier_type(expr.name.text, ctx)
         if isinstance(expr, ast.IntLiteral):
-            # Honor the L/U suffixes per C 6.4.4.1: walk int → unsigned int
-            # → long → unsigned long → long long → unsigned long long,
-            # taking the first that fits per the suffix's lower bound.
-            # On i386 long is 32-bit, so the long step is interchangeable
-            # with int width-wise; we set the BasicType name based on the
-            # ranks the value/suffix imply.
-            name = "int"
-            v = int_value(expr)
-            is_long, is_long_long, unsigned, is_hex = int_flags(expr)
-            if is_long_long:
-                name = "long long"
-                # Hex/octal can promote to unsigned ll if value > LL_MAX.
-                if is_hex and v > 0x7FFFFFFFFFFFFFFF:
-                    unsigned = True
-            elif is_long:
-                # `L` suffix: walk (signed) long → (unsigned) long → ll → ull.
-                # Default name is "long" so _Generic distinguishes it
-                # from "int" even though both are 32 bits on i386.
-                name = "long"
-                if v > 0xFFFFFFFFFFFFFFFF:
-                    name = "long long"   # shouldn't happen, but be safe
-                elif v > 0xFFFFFFFF:
-                    name = "long long"
-                    if is_hex:
-                        unsigned = unsigned or v > 0x7FFFFFFFFFFFFFFF
-                elif v > 0x7FFFFFFF:
-                    if not unsigned and is_hex:
-                        unsigned = True
-                    elif not unsigned and not is_hex:
-                        # decimal with `L` suffix: skip unsigned long,
-                        # promote directly to long long.
-                        name = "long long"
-            else:
-                # No L suffix: walk int → unsigned int → long → unsigned
-                # long → long long → unsigned long long.
-                if v > 0xFFFFFFFF:
-                    name = "long long"
-                    if is_hex:
-                        unsigned = unsigned or v > 0x7FFFFFFFFFFFFFFF
-                elif v > 0x7FFFFFFF:
-                    if not unsigned and is_hex:
-                        unsigned = True
-                    elif not unsigned:
-                        # decimal that overflows int: long long (signed).
-                        name = "long long"
-                elif v < -0x80000000:
-                    name = "long long"
-            return _ltypes.BasicType(
-                name=name,
-                is_signed=(False if unsigned else None),
-            )
+            value = integer_types.classify(expr, WATCOM_FLAT32)
+            if value is None:
+                raise CodegenError("integer literal is too large for the target")
+            _, name, signed = value
+            return _ltypes.BasicType(name=name, is_signed=None if signed else False)
         if isinstance(expr, ast.CharLiteral):
             # Narrow char constant has type `int` (C 6.4.4.4); a wide
             # one (L/u/U) has type wchar_t/char16_t/char32_t, so e.g.
@@ -14124,21 +14088,21 @@ class CodeGenerator:
                     return _ltypes.BasicType(
                         name="int128",
                         is_signed=(False if (
-                            self._is_unsigned(lt) or self._is_unsigned(rt)
+                            self._common_unsigned(lt, rt)
                         ) else None),
                     )
                 if self._is_long_long(lt) or self._is_long_long(rt):
                     return _ltypes.BasicType(
                         name="long long",
                         is_signed=(False if (
-                            self._is_unsigned(lt) or self._is_unsigned(rt)
+                            self._common_unsigned(lt, rt)
                         ) else None),
                     )
                 # C usual arithmetic conversions: if either operand is
                 # unsigned, the result is unsigned. Drives the
                 # signed-vs-unsigned dispatch in `_binary` for div / mod
                 # / shr / comparisons.
-                if self._is_unsigned(lt) or self._is_unsigned(rt):
+                if self._common_unsigned(lt, rt):
                     return _ltypes.BasicType(name="int", is_signed=False)
                 return _ltypes.BasicType(name="int")
             # `+` and `-`: pointer ± int → pointer; pointer - pointer → int.
@@ -14170,7 +14134,7 @@ class CodeGenerator:
                 return _ltypes.BasicType(
                     name="int128",
                     is_signed=(False if (
-                        self._is_unsigned(lt) or self._is_unsigned(rt)
+                        self._common_unsigned(lt, rt)
                     ) else None),
                 )
             # Long-long promotion: if either operand is long long, the
@@ -14179,7 +14143,7 @@ class CodeGenerator:
                 return _ltypes.BasicType(
                     name="long long",
                     is_signed=(False if (
-                        self._is_unsigned(lt) or self._is_unsigned(rt)
+                        self._common_unsigned(lt, rt)
                     ) else None),
                 )
             # Long propagation: per C usual arithmetic conversions, the
@@ -14191,11 +14155,11 @@ class CodeGenerator:
                 return _ltypes.BasicType(
                     name="long",
                     is_signed=(False if (
-                        self._is_unsigned(lt) or self._is_unsigned(rt)
+                        self._common_unsigned(lt, rt)
                     ) else None),
                 )
             # Unsigned propagation for `+`/`-`.
-            if self._is_unsigned(lt) or self._is_unsigned(rt):
+            if self._common_unsigned(lt, rt):
                 return _ltypes.BasicType(name="int", is_signed=False)
             return _ltypes.BasicType(name="int")
         if isinstance(expr, ast.TernaryOp):
@@ -14237,7 +14201,7 @@ class CodeGenerator:
                 return _ltypes.BasicType(
                     name="int128",
                     is_signed=(False if (
-                        self._is_unsigned(lt) or self._is_unsigned(rt)
+                        self._common_unsigned(lt, rt)
                     ) else None),
                 )
             # Long long beats long/int.
@@ -14245,7 +14209,7 @@ class CodeGenerator:
                 return _ltypes.BasicType(
                     name="long long",
                     is_signed=(False if (
-                        self._is_unsigned(lt) or self._is_unsigned(rt)
+                        self._common_unsigned(lt, rt)
                     ) else None),
                 )
             # Pointer wins over arithmetic.
@@ -14264,7 +14228,7 @@ class CodeGenerator:
                     return lt
                 return rt
             # Both arithmetic ints (post-promotion): unsigned wins.
-            if self._is_unsigned(lt) or self._is_unsigned(rt):
+            if self._common_unsigned(lt, rt):
                 return _ltypes.BasicType(name="int", is_signed=False)
             # Default to int (after default int promotion of char/short).
             return _ltypes.BasicType(name="int")
@@ -15463,10 +15427,8 @@ class CodeGenerator:
             return out + ["        xor     eax, ecx", "        xor     edx, ebx"]
         # Comparisons return int 0/1 in EAX, EDX clobbered.
         if op in ("==", "!=", "<", ">", "<=", ">="):
-            return out + self._cmp_ll(op, ctx, signed=not (
-                self._is_unsigned(self._type_of(expr.left, ctx))
-                or self._is_unsigned(self._type_of(expr.right, ctx))
-            ))
+            return out + self._cmp_ll(op, ctx, signed=not self._common_unsigned(
+                self._type_of(expr.left, ctx), self._type_of(expr.right, ctx)))
         if op == "<<":
             big = ctx.label("ll_shl_big")
             done = ctx.label("ll_shl_done")
@@ -15581,7 +15543,8 @@ class CodeGenerator:
             # 3=smod). Inputs: EDX:EAX = numer, EBX:ECX = denom.
             # Result in EDX:EAX. Using INT 0x80 (instead of INT 21h
             # AH=...) avoids the AH-write clobbering EAX.
-            unsigned = self._is_unsigned(self._type_of(expr.left, ctx))
+            unsigned = self._common_unsigned(self._type_of(expr.left, ctx),
+                                             self._type_of(expr.right, ctx))
             if op == "/":
                 code = 0 if unsigned else 1
             else:
@@ -17880,6 +17843,11 @@ class CodeGenerator:
             rt = self._type_of(expr.right, ctx)
             if self._is_float_type(lt) or self._is_float_type(rt):
                 return self._float_compare(expr, ctx)
+
+        if _opt(expr) == "/" and getattr(ctx, "ranges", None) is not None:
+            shift = ctx.ranges.quotient(expr, ctx)
+            if shift is not None:
+                return self._eval_expr_to_eax(expr.left, ctx) + [f"        shr     eax, {shift}"]
 
         # Stack-machine eval: left → EAX → stack, right → EAX → ECX, pop EAX.
         out = self._eval_expr_to_eax(expr.left, ctx)
