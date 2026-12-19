@@ -35,28 +35,29 @@ Each program must exit with status 0 and produce the reference output.
 The comparison converts DOS line endings to LF. The CI artifact
 `uc386-uc80-results` contains the JUnit XML results.
 
-The [known failures](../ci/uc80_known.csv) come from uc386 `520773f` and
-uc_core `182478b`. The comparison used uc80 `b78b90e`. All 1,005 tests ran.
-Of these, 811 passed, including the four loop examples.
+With uc386 0.3.1 and upeep386 0.2.2, 813 of the 1,005 programs passed.
+The [list of known failures](../ci/uc80_known.csv) has 192 entries.
+The optimizer now preserves the return value after an indirect store.
+This change corrects `gsl-ran3` and `lc-952`. The reference outputs
+did not change.
 
-| Previous failure | Programs |
+| Failure | Programs |
 |---|---:|
 | Unresolved external references | 138 |
 | Duplicate startup label | 9 |
 | Missing integer constant macro | 4 |
-| Different output or exit status | 37 |
+| Different output or exit status | 36 |
 | Emulator errors | 3 |
-| Instruction limit | 3 |
-| **Total** | **194** |
+| Instruction limit | 2 |
+| **Total** | **192** |
 
 A known failure still runs. Pytest reports `XFAIL` only if the source,
 input, reference output and failure match. For errors, the check compares the external symbols, assembler
 diagnostic or emulator error. For output differences, it compares the exit
 status and the SHA-256 of the complete output.
 
-The emulator stops after 50 million instructions. Three programs reached
-that limit in the initial test. If the time limit expires first, the job
-always fails.
+The emulator stops after 50 million instructions. If the time limit
+expires first, the job always fails.
 
 A new failure, a changed failure or a missing test fails CI. If a program
 now passes, check the result and remove its row from the CSV. Keep the
@@ -90,6 +91,10 @@ Image bytes measure size. The emulator counts executed instructions.
 These counts cannot establish a speed gain in 386 clock cycles.
 
 ## Results of the first comparison
+
+We measured the optional passes with uc386 `520773f`, uc_core `182478b`
+and the uc80 programs from `b78b90e`. These measurements preceded the
+return value fix in upeep386 0.2.2.
 
 All 12 optional passes preserved the expected results for the 811 programs
 that passed with the default settings. The table uses the 807 corpus programs
@@ -129,7 +134,7 @@ The sensor example kept the original code.
 | Bootloader | 1,704 | 1,676 | 18,492 | 12,276 |
 
 Only direct call evaluation saved 1% in image size on this subset.
-The 194 failures prevent a complete comparison. All 12 optional passes
+The 194 failures in that run prevented a complete comparison. All 12 optional passes
 remain off by default. The common optimizer still runs in the default build.
 
 ## Additional local tests
@@ -143,7 +148,7 @@ the optional addon binaries. We built the addons separately.
 - For DOOM, we gave each local `anim_t` type a separate name.
   A temporary header kept the Boolean macros out of the enum.
   The emulator supplies `HOME` in the guest environment.
-- The MicroPython startup test used `--no-peephole`. The default build
-  was still in the assembly optimizer after 70 minutes. The second build
-  kept the shared AST optimizer on. It compiled 242 files in 150 seconds
-  before NASM assembled the program.
+- With upeep386 0.2.1, we stopped the MicroPython build after 70 minutes
+  in the compiler. With upeep386 0.2.2, the full build took 9 minutes
+  49 seconds. All 164 FreeDOS MicroPython tests passed with the default
+  settings and with `--no-peephole`. See the [build results](../CHANGELOG.md#031--2026-12-19).

@@ -1316,7 +1316,15 @@ class CodeGenerator:
         # Always emit the section + zero-range labels — `_start`'s
         # re-init loop unconditionally references them. Even an empty
         # BSS produces a no-op `rep stosb` (count 0).
-        out = ["        section .bss", "_bss_zero_start:"]
+        # DOS uses the first MiB for the image, the PSP and real-mode buffers.
+        # Align the virtual address only. NASM adds no padding to the file.
+        out = [
+            "        section .bss",
+            "%ifidn __OUTPUT_FORMAT__, bin",
+            "        [section .bss align=0x100000]",
+            "%endif",
+            "_bss_zero_start:",
+        ]
         for name in zero_globals:
             ty = self._globals[name]
             size = self._size_of(ty)

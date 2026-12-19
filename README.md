@@ -6,9 +6,10 @@ C23 compiler targeting the Intel 386 (i386 / x86-32) processor under a
 DOS extender — specifically the **flat 32-bit Watcom / DOS/4GW-era** C
 that early-to-mid-1990s PC games were written in.
 
-**Status: working and released — `pip install uc386` (0.2.1 on
-[PyPI](https://pypi.org/project/uc386/)).** Measured under our DOS
-emulator (compile → assemble → run → diff): **215 / 220**
+Install the latest [PyPI release](https://pypi.org/project/uc386/)
+with `python3 -m pip install --upgrade uc386`.
+
+In our DOS emulator, **215 / 220**
 [c-testsuite](https://github.com/c-testsuite/c-testsuite) and, with
 `--kr`, **1397 / 1514**
 [gcc-c-torture](https://github.com/llvm/llvm-test-suite) executable

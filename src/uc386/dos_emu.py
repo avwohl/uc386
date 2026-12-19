@@ -56,13 +56,8 @@ except ImportError:
 #   0x00F00000 .. 0x00F01000   argv area (4 KB)
 #   0x01000000 .. 0x01100000   stack (1 MB, top at 0x010FFFF0)
 #
-# PSP_BASE sits within the CODE region so we don't need a separate
-# unicorn mapping. PMODE/W exposes DOS conventional memory directly
-# via flat 32-bit selectors, so a real DOS extender hands the program
-# linear addresses computed from segment*16 — same shape as our fake.
-# 0x000F0000 = 960 KB, well clear of the loaded binary (mp.bin is
-# ~280 KB) and below the 1 MB ceiling so segment*16 (where seg fits
-# in 16 bits) can address it.
+# The PSP and environment need a 16-bit segment address. Keep them below
+# 1 MiB. The flat compiler output places the BSS at or above 1 MiB.
 CODE_BASE = 0x00000000
 CODE_SIZE = 0x00800000
 HEAP_BASE = 0x00800000
@@ -410,8 +405,6 @@ def run(
     pktdrv_int_invoke_addr, dpmi_simulate_int_addr = \
         locate_seg_wrappers(binary)
 
-    pktdrv_invoke_seg_arena = [0x4000]   # bump allocator state
-
     # When a NetworkSimulator is wired with Crynwr enabled, plant a
     # "PKT DRVR" signature in low memory so the binary's IVT scan
     # via DPMI INT 31h fn 0x0200 lands a real-looking handler. The
@@ -422,12 +415,31 @@ def run(
         getattr(net, "crynwr_int_num", None)
         if net is not None else None
     )
+    dos_limit = 0x100000
     if pktdrv_int is not None:
         from .dos_emu_netsim import PKTDRV_HANDLER_LINEAR
+        dos_limit = PKTDRV_HANDLER_LINEAR
+        if psp_base + PSP_SIZE > dos_limit:
+            return Result(error="No room for the packet driver after the PSP")
         # `EB 09 90` = JMP SHORT +9 + NOP padding so the 8-byte
         # signature lands at offset +3 (per the Crynwr spec).
         mu.mem_write(PKTDRV_HANDLER_LINEAR,
                      b"\xeb\x09\x90PKT DRVR")
+
+    # Both allocation calls use 16-byte paragraphs. Reserve the image,
+    # the PSP and the packet driver. Try the space above the PSP first.
+    # Older programs can have BSS immediately after the image.
+    dos_blocks = [
+        ((psp_base + PSP_SIZE) >> 4, dos_limit >> 4),
+        (max(0x4000, (_img_end + 15) >> 4), psp_seg),
+    ]
+
+    def allocate_dos_block(paragraphs: int) -> int | None:
+        for index, (start, end) in enumerate(dos_blocks):
+            if start + paragraphs <= end:
+                dos_blocks[index] = (start + paragraphs, end)
+                return start
+        return None
 
     # Build argv: a contiguous region with [argc+1 dwords of pointers]
     # followed by the null-terminated argv strings. argc lands in EAX
@@ -2302,14 +2314,20 @@ def run(
         ah     = (eax_in >> 8) & 0xFF
         carry  = 1
 
-        if int_num == 0x21 and ah == 0x48:
-            # INT 21h AH=0x48 — DOS Allocate Memory Block. BX = # of
-            # paragraphs requested; on success, AX = segment.
+        if ((int_num == 0x21 and ah == 0x48)
+                or (int_num == 0x31 and ax_in == 0x0100)):
             paragraphs = (regs[1] & 0xFFFF) or 1
-            seg = pktdrv_invoke_seg_arena[0]
-            pktdrv_invoke_seg_arena[0] += paragraphs
-            regs[0] = (eax_in & ~0xFFFF) | (seg & 0xFFFF)
-            carry = 0
+            seg = allocate_dos_block(paragraphs)
+            if seg is None:
+                regs[0] = (eax_in & ~0xFFFF) | 8  # Insufficient memory.
+                largest = max(end - start for start, end in dos_blocks)
+                regs[1] = (regs[1] & ~0xFFFF) | largest
+            else:
+                regs[0] = (eax_in & ~0xFFFF) | seg
+                if int_num == 0x31:
+                    # The DPMI bridge uses the segment as the selector.
+                    regs[3] = (regs[3] & ~0xFFFF) | seg
+                carry = 0
         elif int_num == 0x31 and ax_in == 0x0002:
             # DPMI fn 0x0002 — Allocate LDT Descriptor for Real Mode
             # Segment. BX = real-mode seg; on success, AX = selector.
@@ -2328,16 +2346,6 @@ def run(
             linear = (sel << 4) & 0xFFFFFFFF
             regs[2] = (regs[2] & ~0xFFFF) | ((linear >> 16) & 0xFFFF)
             regs[3] = (regs[3] & ~0xFFFF) | (linear & 0xFFFF)
-            carry = 0
-        elif int_num == 0x31 and ax_in == 0x0100:
-            # DPMI fn 0x0100 — Allocate DOS Memory. BX = paragraphs; on
-            # success, AX = real-mode segment, DX = selector (we reuse
-            # seg as selector, same shape as 0x0002).
-            paragraphs = (regs[1] & 0xFFFF) or 1
-            seg = pktdrv_invoke_seg_arena[0]
-            pktdrv_invoke_seg_arena[0] += paragraphs
-            regs[0] = (eax_in & ~0xFFFF) | (seg & 0xFFFF)
-            regs[3] = (regs[3] & ~0xFFFF) | (seg & 0xFFFF)
             carry = 0
         elif (pktdrv_int is not None and int_num == pktdrv_int
               and net is not None):

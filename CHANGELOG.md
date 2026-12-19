@@ -3,6 +3,30 @@
 Notable changes to uc386. Releases before 0.2.5 are described on the
 [GitHub releases page](https://github.com/avwohl/uc386/releases).
 
+## 0.3.1 — 2026-12-19
+
+- Require upeep386 0.2.2 or later. This version preserves return values
+  after indirect stores and reduces the time to optimize large files.
+- Keep the BSS above DOS memory in flat binaries. Only the memory
+  address changes. The file needs no extra space.
+- Keep DOS buffers outside the image, the program segment prefix and
+  the packet driver. Report an error when the allocation cannot fit.
+  These changes let the emulator run large programs with the peephole
+  optimizer off.
+- Remove `gsl-ran3` and `lc-952` from the list of known failures.
+  Both programs pass with the return value fix in upeep386.
+  Of the 1,005 programs, 813 passed. The other 192 failures did
+  not change.
+
+We built FreeDOS MicroPython 0.2.4 from 242 source files with these
+changes and the fixes in upeep386. The optimized build took 9 minutes
+49 seconds. All 164 port tests passed with each build.
+
+| Peephole optimizer | Image size in bytes | Tests passed |
+|---|---:|---:|
+| On | 611,824 | 164 |
+| Off | 1,025,528 | 164 |
+
 ## 0.3.0 — 2026-12-19
 
 ### Fixed
