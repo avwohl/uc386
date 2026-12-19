@@ -152,9 +152,11 @@ def _mangling_prefix(path: Path) -> str:
     return f"__static_{parent}_{stem}__" if parent else f"__static_{stem}__"
 
 
-def _mangle_static_globals(unit, prefix: str) -> None:
-    """Rename file-scope `static` decls in `unit` to `<prefix><name>`,
-    and rewrite intra-TU references to match. Walks the auto-AST
+def _mangle_static_globals(unit, prefix: str, type_prefix: str = "") -> None:
+    """Give each file its own static names and typedef names.
+
+    Rename the declarations and references before merging the files.
+    Walk the auto-AST
     generically via dataclasses.fields to avoid maintaining a
     per-node-type table.
 
@@ -169,6 +171,7 @@ def _mangle_static_globals(unit, prefix: str) -> None:
     file-scope byte array, breaking the inline at the type level.
     """
     import dataclasses
+    from uc_core.ast_legacy import BasicType
     from uc_core.codegen_helpers import decl_storage_class, declarator_ident
     from uc_core.c23_parser import Token as _Token
 
@@ -205,10 +208,14 @@ def _mangle_static_globals(unit, prefix: str) -> None:
 
     # Collect file-scope statics. The auto-AST stores top-level decls
     # as ast.Declaration (with N declarators) and ast.FunctionDef.
+    # A typedef has no linkage. Give its declaration and all type uses
+    # the same private name before the optimizer sees the combined AST.
+    typedefs: set[str] = set()
     statics: set[str] = set()
     for d in unit.items:
         if isinstance(d, ast_module.Declaration):
-            if decl_storage_class(d.decl_specs) != "static":
+            storage = decl_storage_class(d.decl_specs)
+            if storage not in ("static", "typedef"):
                 continue
             for init_decl in d.declarators or []:
                 inner = init_decl
@@ -217,15 +224,29 @@ def _mangle_static_globals(unit, prefix: str) -> None:
                     inner = inner.declarator
                 nm = declarator_ident(inner)
                 if nm:
-                    statics.add(nm)
+                    if storage == "typedef":
+                        typedefs.add(nm)
+                    else:
+                        statics.add(nm)
         elif isinstance(d, ast_module.FunctionDef):
             if decl_storage_class(d.decl_specs) != "static":
                 continue
             nm = declarator_ident(d.declarator)
             if nm:
                 statics.add(nm)
-    if not statics:
+    if not statics and not typedefs:
         return
+
+    def rename_type(tok):
+        if tok.text in typedefs:
+            return dataclasses.replace(tok, text=type_prefix + tok.text)
+        return tok
+
+    vectors = getattr(unit, "_vector_typedef_names", None)
+    if vectors:
+        unit._vector_typedef_names = {
+            type_prefix + name if name in typedefs else name for name in vectors
+        }
 
     def _rename_token(tok, shadowed: frozenset[str]):
         """If ``tok`` names a static and isn't shadowed, return a new
@@ -251,6 +272,15 @@ def _mangle_static_globals(unit, prefix: str) -> None:
                 walk(child, shadowed)
             return
         if not dataclasses.is_dataclass(node):
+            return
+
+        # The parser converts casts and compound literals to legacy types.
+        if isinstance(node, BasicType):
+            if node.name in typedefs:
+                node.name = type_prefix + node.name
+            return
+        if isinstance(node, ast_module.TypedefNameSpec):
+            node.name = rename_type(node.name)
             return
 
         # Function definition: rewrite the function's own name, then
@@ -284,8 +314,11 @@ def _mangle_static_globals(unit, prefix: str) -> None:
                                       ast_module.InitDeclaratorWithInit)):
                     inner = init_decl.declarator
                 leaf = _innermost_declarator(inner)
-                if leaf is not None:
-                    leaf.name = _rename_token(leaf.name, shadowed)
+                if leaf is not None and leaf.name is not None:
+                    if decl_storage_class(node.decl_specs) == "typedef":
+                        leaf.name = rename_type(leaf.name)
+                    else:
+                        leaf.name = _rename_token(leaf.name, shadowed)
             for f in dataclasses.fields(node):
                 walk(getattr(node, f.name, None), shadowed)
             return
@@ -338,7 +371,8 @@ def generate(unit, optimizer, module, control=None, *, peephole=True):
     return gen, gen.generate(unit)
 
 
-def finish_assembly(code, *, no_asm_dce=False, no_embed_runtime=False, no_peephole=False):
+def finish_assembly(code, *, no_asm_dce=False, no_embed_runtime=False, no_peephole=False,
+                    integer_print_calls=0):
     """Select runtime routines and apply the assembly passes."""
     if not no_asm_dce:
         from upeep386 import dce as asm_dce
@@ -350,7 +384,7 @@ def finish_assembly(code, *, no_asm_dce=False, no_embed_runtime=False, no_peepho
     # is set, output is user-only; dos_emu bundles at runtime.)
     if not no_embed_runtime:
         from uc386.dos_emu import bundle_text
-        code = bundle_text(code)
+        code = bundle_text(code, integer_print_calls=integer_print_calls)
         # Re-run peephole over the combined asm so libc functions
         # benefit from the same optimization passes user code does.
         if not no_peephole:
@@ -510,8 +544,8 @@ def main(argv=None) -> int:
             # mangle each TU's static names with a per-file prefix to
             # keep them distinct (and rewrite intra-TU references to
             # match).
-            for path, u in zip(input_paths, asts):
-                _mangle_static_globals(u, _mangling_prefix(path))
+            for index, (path, u) in enumerate(zip(input_paths, asts)):
+                _mangle_static_globals(u, _mangling_prefix(path), f"__uc_type_{index}_")
             unit = ast_module.TranslationUnit(items=[])
             merged_vector_names: set[str] = set()
             for u in asts:
@@ -527,7 +561,8 @@ def main(argv=None) -> int:
             unit = optimizer.optimize(unit)
         gen, code = generate(unit, optimizer, input_paths[0].stem, args.test_pass,
                              peephole=not args.no_peephole)
-        code = finish_assembly(code, no_asm_dce=args.no_asm_dce,
+        code = finish_assembly(code, integer_print_calls=gen.integer_print_calls,
+                               no_asm_dce=args.no_asm_dce,
                                no_embed_runtime=args.no_embed_runtime,
                                no_peephole=args.no_peephole)
         output_path.write_text(code)

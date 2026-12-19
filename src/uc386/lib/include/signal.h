@@ -68,7 +68,7 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *oldset);
  * so such code compiles and links. */
 #define SA_NOCLDSTOP 0x0001
 #define SA_NOCLDWAIT 0x0002
-#define SA_SIGINFO   0x0004
+/* DOS does not supply siginfo_t or the three-argument handler. */
 #define SA_RESTART   0x0010
 #define SA_NODEFER   0x0020
 #define SA_RESETHAND 0x0040

@@ -532,7 +532,9 @@ class CodeGenerator:
     """i386/MS-DOS backend."""
 
     def __init__(self, module_name: str = "main", peephole: bool = True, *,
-                 local_passes=frozenset()):
+                 local_passes=frozenset(), library=False):
+        self.library = library
+        self._literal_prefix = f"__uc_{module_name}_" if library else "_uc386_"
         self.local_passes = local_passes
         self.loop_ir = "loop-ir" in local_passes
         self.module_name = module_name
@@ -648,11 +650,9 @@ class CodeGenerator:
         Stores ``(decl_specs, declarator)`` per name. The resolver lazily
         resolves them on first use and caches the ResolvedType.
 
-        Both top-level typedefs and typedefs nested in function bodies
-        get indexed — uc386 doesn't enforce C's block-scoped typedef
-        visibility rules, but the resolver is consulted only at codegen
-        time for names that the parser has already accepted as
-        TYPEDEF_NAME, so the looser scoping is harmless in practice.
+        The parser gives local typedefs distinct names. For multiple
+        input files, the driver also gives each file its own typedef
+        names before it combines the syntax trees.
         """
         self._typedef_decls: dict[str, tuple] = {}
         self._typedef_resolved_cache: dict[str, "ResolvedType"] = {}
@@ -770,7 +770,7 @@ class CodeGenerator:
             if isinstance(d, ast.FunctionDef) and d.body is not None
             and d.name not in self._gnu_inline_funcs
         ]
-        if not any(fn.name == "main" for fn in functions):
+        if not self.library and not any(fn.name == "main" for fn in functions):
             raise CodegenError("uc386 requires a `main` function definition")
         # Track user-defined function names so codegen rewrites (e.g.,
         # printf → puts) can bail when the user shadows a libc function.
@@ -798,9 +798,7 @@ class CodeGenerator:
         # gnu_inline functions are never extern symbols — they're
         # inlined at every call site, so the linker shouldn't see them.
         externs -= set(self._gnu_inline_funcs.keys())
-        # Drop `_start` — we always define it (and its `__start` alias)
-        # as the program entry stub. The user's `extern void _start(void)`
-        # would otherwise conflict with our self-defined entry symbol.
+        # The entry stub always defines __start, the C symbol for _start.
         externs.discard("_start")
         extern_list = sorted(externs)
         # Remember which libc symbols this unit references, so the entry
@@ -1067,6 +1065,10 @@ class CodeGenerator:
         # does not mean the program prints anything, and prototypes that
         # never resolve to an extern (headers vary) would be missed.
         self._called_names: set[str] = set()
+        # Record direct calls only. Any floating argument requires the
+        # full formatter, even if the format comes from another file.
+        self.simple_print_calls = 0
+        self.needs_float_print = False
 
         # `-finstrument-functions` semantics. If both
         # `__cyg_profile_func_enter` and `__cyg_profile_func_exit` are
@@ -1096,7 +1098,11 @@ class CodeGenerator:
         lines: list[str] = []
         # Header is emitted last so we can include any auto-collected
         # externs from the lowering pass below.
-        lines += self._start_stub()
+        # The C name start maps to _start. Reserve the existing __start
+        # alias for the entry point when the program uses that name.
+        self._entry = "__start" if "start" in defined_names or "start" in self._globals else "_start"
+        if not self.library:
+            lines += self._start_stub()
         function_blocks: list[list[str]] = []
         # Use a pending queue so nested function definitions discovered
         # while compiling outer functions get appended and drained too.
@@ -1189,6 +1195,8 @@ class CodeGenerator:
         return asm
 
     def _header(self, externs: list[str]) -> list[str]:
+        if self.library:
+            return ["        section .text"]
         out = [
             f"; uc386 codegen output",
             f"; module: {self.module_name}",
@@ -1202,7 +1210,7 @@ class CodeGenerator:
             out.append(f"        _{alias_name} equ _{target}")
         out += [
             f"        section .text",
-            f"        global _start",
+            f"        global {self._entry}",
             "",
         ]
         return out
@@ -1280,7 +1288,7 @@ class CodeGenerator:
         key = (value, size)
         if key in self._float_constants:
             return self._float_constants[key]
-        label = f"_uc386_float{len(self._float_constants)}"
+        label = f"{self._literal_prefix}float{len(self._float_constants)}"
         self._float_constants[key] = label
         return label
 
@@ -1291,17 +1299,10 @@ class CodeGenerator:
         )
 
     def _float_promotion(self, lt: _ltypes.TypeNode, rt: _ltypes.TypeNode) -> _ltypes.TypeNode:
-        """C usual-arithmetic-conversions for a float-or-int + float-or-int pair.
-
-        If either side is `double`, the result is `double`. Otherwise (at
-        least one side is `float`), the result is `float`. Pure integer
-        cases don't reach here.
-        """
-        if (
-            (isinstance(lt, _ltypes.BasicType) and lt.name == "double")
-            or (isinstance(rt, _ltypes.BasicType) and rt.name == "double")
-        ):
-            return _ltypes.BasicType(name="double")
+        """Use the higher floating rank, even when two types have the same size."""
+        for name in ("long double", "double"):
+            if any(isinstance(t, _ltypes.BasicType) and t.name == name for t in (lt, rt)):
+                return _ltypes.BasicType(name=name)
         return _ltypes.BasicType(name="float")
 
     def _bss_section(self) -> list[str]:
@@ -1325,6 +1326,8 @@ class CodeGenerator:
             "%endif",
             "_bss_zero_start:",
         ]
+        if self.library:
+            out = ["        section .bss"]
         for name in zero_globals:
             ty = self._globals[name]
             size = self._size_of(ty)
@@ -1337,7 +1340,8 @@ class CodeGenerator:
                 out.append(f"        alignb {align}")
             out.append(f"_{name}:")
             out.append(f"        resb    {size}")
-        out.append("_bss_zero_end:")
+        if not self.library:
+            out.append("_bss_zero_end:")
         # noinit globals: not zeroed by _start, so they retain their
         # values across recursive _start calls. (DOS loader still zero-
         # fills BSS at program load, so first-time access reads 0.)
@@ -3491,7 +3495,7 @@ class CodeGenerator:
         key = ("W:" if is_wide else "") + value
         if key in self._strings:
             return self._strings[key]
-        label = f"_uc386_str{len(self._strings)}"
+        label = f"{self._literal_prefix}str{len(self._strings)}"
         self._strings[key] = label
         return label
 
@@ -3530,10 +3534,7 @@ class CodeGenerator:
         # idiom) re-runs main with a clean slate. Skip both the FPU
         # init (when no float-typed globals/locals exist) and the BSS
         # init (when no uninitialized non-noinit globals exist).
-        out = [
-            "_start:",
-            "__start:",
-        ]
+        out = ["__start:"] if self._entry == "__start" else ["_start:", "__start:"]
         # dos_emu hands us argc in EAX and argv (pointer array address)
         # in EBX. Push them FIRST so the FPU / BSS init below — which
         # clobbers EAX, EDI, ECX — can't destroy them. The cdecl call
@@ -14860,6 +14861,11 @@ class CodeGenerator:
                 return out
             finally:
                 ctx.exit_scope()
+        # Initializers and assignments can convert a floating result to
+        # long long without an explicit cast. Read the value from ST(0).
+        if self._is_float_type(self._type_of(expr, ctx)):
+            return (self._eval_float_to_st0(expr, ctx)
+                    + self._fistp_truncate_qword_to_edx_eax())
         # __int128 expression in LL context: evaluate to a 16-byte
         # temp, then load the low 8 bytes into EDX:EAX (truncation
         # per C's standard conversion rules).
@@ -15985,7 +15991,7 @@ class CodeGenerator:
                 return self._float_assign(expr, ctx)
             if _opt(expr) in self._COMPOUND_OPS:
                 return self._float_compound_assign(expr, ctx)
-            return self._float_binop(expr, ctx)
+            return self._float_binop(expr, ctx) + self._round_st0(ty)
         if isinstance(expr, ast.Cast):
             return self._float_cast(expr, ctx)
         if isinstance(expr, ast.TernaryOp):
@@ -15995,10 +16001,8 @@ class CodeGenerator:
         if isinstance(expr, ast.Index):
             return self._float_index_load(expr, ctx)
         if isinstance(expr, (ast.Call, ast.CallNoArgs)):
-            # Float-returning calls leave their result on st(0) per
-            # cdecl, so we just emit the standard call sequence —
-            # `_call`'s post-call cleanup doesn't touch the FPU stack.
-            return self._call(expr, ctx)
+            # A function can leave an extended result on the x87 stack.
+            return self._call(expr, ctx) + self._round_st0(ty)
         if isinstance(expr, ast.VaArgExpr):
             return self._va_arg_float(expr, ctx)
         if isinstance(expr, ast.StmtExpr):
@@ -16130,15 +16134,19 @@ class CodeGenerator:
         # Leaves: literals, identifiers, member/index, function calls.
         return 1
 
-    def _float_cast(self, expr: ast.Cast, ctx: _FuncCtx) -> list[str]:
-        """Cast to a float target. The source may be int or float.
+    def _round_st0(self, ty: _ltypes.TypeNode) -> list[str]:
+        """Round the x87 result to its C type, as FLT_EVAL_METHOD 0 requires."""
+        size = self._size_of(ty)
+        width = "dword" if size == 4 else "qword"
+        return [
+            f"        sub     esp, {size}",
+            f"        fstp    {width} [esp]",
+            f"        fld     {width} [esp]",
+            f"        add     esp, {size}",
+        ]
 
-        x87 keeps intermediate results at 80-bit precision and the C
-        standard allows that — so we don't force a fstp+fld dword
-        round-trip on every cast. The eventual fstp at the consuming
-        end picks the storage width.
-        """
-        return self._eval_float_to_st0(expr.expr, ctx)
+    def _float_cast(self, expr: ast.Cast, ctx: _FuncCtx) -> list[str]:
+        return self._eval_float_to_st0(expr.expr, ctx) + self._round_st0(self._type_of(expr, ctx))
 
     def _float_ternary(self, expr: ast.TernaryOp, ctx: _FuncCtx) -> list[str]:
         false_label = ctx.label("ftern_false")
@@ -16785,6 +16793,10 @@ class CodeGenerator:
         # EAX last so it survives until the `call`.
         return self._emit_call(expr.args, ctx, indirect_callee=callee)
 
+    @property
+    def integer_print_calls(self) -> int:
+        return 0 if self.needs_float_print else self.simple_print_calls
+
     def _emit_call(
         self,
         args: list[ast.Expression],
@@ -16831,6 +16843,9 @@ class CodeGenerator:
                 param_types = list(ft.param_types)
         out: list[str] = []
         total_arg_bytes = 0
+        print_call = direct in ("printf", "fprintf", "__builtin_printf", "__builtin_fprintf")
+        if print_call:
+            self.simple_print_calls += 1
         for arg_idx, arg in enumerate(reversed(args)):
             # `reversed` reverses the list; recompute the original index
             # so we can look up the matching param type.
@@ -16839,6 +16854,8 @@ class CodeGenerator:
             if param_types is not None and real_idx < len(param_types):
                 expected_ty = param_types[real_idx]
             arg_ty = self._type_of(arg, ctx)
+            if print_call and self._is_float_type(arg_ty):
+                self.needs_float_print = True
             # Pass-by-value applies to: structs, complex, and *vectors*.
             # Regular arrays decay to a pointer at the call site (just
             # push the address).
@@ -16885,10 +16902,18 @@ class CodeGenerator:
                 # expected_ty available), C promotes float→double, so
                 # we always push 8 bytes.
                 if expected_ty is not None and not self._is_float_type(expected_ty):
-                    out += self._eval_float_to_st0(arg, ctx)
-                    out.append("        sub     esp, 4")
-                    out.append("        fistp   dword [esp]")
-                    total_arg_bytes += 4
+                    if self._is_long_long(expected_ty):
+                        out += self._eval_expr_to_edx_eax(arg, ctx)
+                        out += ["        push    edx", "        push    eax"]
+                        total_arg_bytes += 8
+                    else:
+                        out += self._eval_float_to_st0(arg, ctx)
+                        if self._is_unsigned(expected_ty):
+                            out += self._fistp_truncate_qword_to_edx_eax()
+                        else:
+                            out += self._fistp_truncate_dword_to_eax()
+                        out.append("        push    eax")
+                        total_arg_bytes += 4
                 else:
                     if expected_ty is not None and self._is_float_type(expected_ty):
                         effective_ty = expected_ty
@@ -16905,12 +16930,8 @@ class CodeGenerator:
                 expected_ty is not None
                 and self._is_float_type(expected_ty)
             ):
-                # Integer arg → float param: load int into FPU via fild,
-                # then fstp at expected float width.
-                out += self._eval_expr_to_eax(arg, ctx)
-                out.append("        push    eax")
-                out.append("        fild    dword [esp]")
-                out.append("        add     esp, 4")
+                # Preserve the sign and all the bits of the integer.
+                out += self._eval_float_to_st0(arg, ctx)
                 size = self._size_of(expected_ty)
                 width = "dword" if size == 4 else "qword"
                 out.append(f"        sub     esp, {size}")
@@ -17807,6 +17828,12 @@ class CodeGenerator:
             or self._is_pointer_like(rt_for_ptr)
         ):
             return self._add_sub(expr, ctx)
+        # Convert integers to the floating type before a mixed comparison.
+        # A conversion to long long would discard the fractional part.
+        if _opt(expr) in self._FLOAT_CMP_SETCC and (
+            self._is_float_type(lt_for_ptr) or self._is_float_type(rt_for_ptr)
+        ):
+            return self._float_compare(expr, ctx)
         # Long-long short-circuit: any non-assignment binary op where at
         # least one operand is long-long-typed routes through
         # `_binary_ll` (the 64-bit ladder). Comparisons return bool in
@@ -17843,15 +17870,6 @@ class CodeGenerator:
             rt = self._type_of(expr.right, ctx)
             if self._is_int128(lt) or self._is_int128(rt):
                 return self._int128_compare(expr, ctx)
-        # Float comparisons land here as int-typed expressions (their
-        # result fits in EAX), but the operands are floats so the
-        # standard "left to eax, right to ecx" path can't compare them.
-        if _opt(expr) in self._FLOAT_CMP_SETCC:
-            lt = self._type_of(expr.left, ctx)
-            rt = self._type_of(expr.right, ctx)
-            if self._is_float_type(lt) or self._is_float_type(rt):
-                return self._float_compare(expr, ctx)
-
         if _opt(expr) == "/" and getattr(ctx, "ranges", None) is not None:
             shift = ctx.ranges.quotient(expr, ctx)
             if shift is not None:

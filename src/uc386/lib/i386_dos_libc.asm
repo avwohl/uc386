@@ -181,8 +181,27 @@ _fread:
         mov     ebx, [ebp + 16]      ; nmemb
         imul    eax, ebx             ; total bytes wanted
         mov     ebx, [ebp + 20]      ; stream → fd
+        test    eax, eax
+        jz      .zero
+        push    eax
+        push    ebx
+        call    __stdio_take_byte
+        add     esp, 4
+        pop     ecx
+        cmp     eax, -1
+        je      .read
+        mov     [esi], al
+        inc     esi
+        dec     ecx
+        jnz     .read
+        xor     eax, eax
+        jmp     .no_eof
+.read:
+        cmp     ebx, 0xf0
+        jne     .read_fd
+        xor     ebx, ebx
+.read_fd:
         mov     edx, esi
-        mov     ecx, eax
         mov     ah, 0x3F
         int     21h
         jc      .rd_err              ; CF=1: DOS error, AX = code
@@ -201,6 +220,8 @@ _fread:
 .eof_restore:
         pop     eax                  ; restore bytes-read for the divide
 .no_eof:
+        sub     esi, [ebp + 8]
+        add     eax, esi
         ; Divide by size to get nmemb actually read.
         xor     edx, edx
         mov     ecx, [ebp + 12]
@@ -283,6 +304,13 @@ _fclose:
         push    ebx
         call    __stdio_flush_con    ; C11 7.21.5.1p2: closing flushes
         mov     ebx, [ebp + 8]       ; stream → fd
+        push    ebx
+        call    __stdio_flag_ptr
+        add     esp, 4
+        test    eax, eax
+        jz      .close
+        mov     byte [eax], 0
+.close:
         mov     ah, 0x3E
         int     21h
         pop     ebx
@@ -432,6 +460,15 @@ _fgetc:
         sub     esp, 4
         push    ebx
         mov     ebx, [ebp + 8]       ; stream → fd
+        push    ebx
+        call    __stdio_take_byte
+        add     esp, 4
+        cmp     eax, -1
+        jne     .done
+        cmp     ebx, 0xf0
+        jne     .read
+        xor     ebx, ebx
+.read:
         lea     edx, [ebp - 4]
         mov     ecx, 1
         mov     ah, 0x3F
@@ -507,184 +544,45 @@ _putc:
         jmp     _fputc
 
 ; fgets(char *s, int size, FILE *stream) → s or NULL on EOF
-; Use [ebp - 4] as 1-byte read buffer.
-; Use [ebp - 8] as bytes-read-so-far counter.
 _fgets:
         push    ebp
         mov     ebp, esp
-        sub     esp, 8
         push    ebx
         push    esi
         push    edi
-        mov     edi, [ebp + 8]       ; s
-        mov     esi, [ebp + 12]      ; size
-        mov     ebx, [ebp + 16]      ; stream → fd
-        dec     esi                  ; reserve null terminator
-        mov     dword [ebp - 8], 0   ; bytes read counter
+        mov     edi, [ebp + 8]
+        mov     esi, [ebp + 12]
+        xor     ebx, ebx
+        test    esi, esi
+        jle     .fail
+        dec     esi
 .loop:
-        mov     eax, [ebp - 8]
-        cmp     eax, esi
+        cmp     ebx, esi
         jge     .end
-        ; INT 21h AH=0x3F: BX=fd, ECX=1, DX=buf
-        lea     edx, [ebp - 4]
-        mov     ecx, 1
-        mov     ah, 0x3F
-        int     21h
-        jc      .fg_err              ; CF=1: error, not a byte count.
-                                     ; Without this the DOS error code
-                                     ; was treated as "1 byte read" and
-                                     ; fgets returned a garbage buffer
-                                     ; instead of NULL.
-        movzx   eax, ax
-        test    eax, eax
-        jz      .checkdone
-        ; Got 1 byte; append to s.
-        mov     ecx, [ebp - 8]
-        mov     al, [ebp - 4]
-        mov     [edi + ecx], al
-        inc     ecx
-        mov     [ebp - 8], ecx
-        cmp     al, 10               ; '\n'
-        je      .end
-        jmp     .loop
-.checkdone:
-        ; A 0-byte read is end-of-input. Record EOF whether we end up
-        ; returning NULL or a final partial line, so the common
-        ; `while (!feof(f)) fgets(...)` loop terminates — fgets has its
-        ; own read loop and never went through _fgetc, so it used to
-        ; leave the flag clear no matter how far it read.
-        push    ebx
-        call    __stdio_flag_ptr
+        push    dword [ebp + 16]
+        call    _fgetc
         add     esp, 4
-        test    eax, eax
-        jz      .cd_after
-        or      byte [eax], 1
-.cd_after:
-        ; If we've read nothing yet, return NULL (EOF on fresh).
-        mov     eax, [ebp - 8]
-        test    eax, eax
+        cmp     eax, -1
+        je      .eof
+        mov     [edi + ebx], al
+        inc     ebx
+        cmp     al, 10
+        jne     .loop
+        jmp     .end
+.eof:
+        test    ebx, ebx
         jnz     .end
-        xor     eax, eax
-        jmp     .ret
-.fg_err:
-        ; Read error: flag it and return NULL regardless of how much of
-        ; the line we had, per C11 7.21.7.2p3.
-        push    eax                  ; AX = DOS error code
-        call    __set_errno_dos
-        add     esp, 4
-        push    ebx
-        call    __stdio_flag_ptr
-        add     esp, 4
-        test    eax, eax
-        jz      .fg_err_ret
-        or      byte [eax], 2
-.fg_err_ret:
+.fail:
         xor     eax, eax
         jmp     .ret
 .end:
-        ; Null-terminate
-        mov     ecx, [ebp - 8]
-        mov     byte [edi + ecx], 0
-        mov     eax, edi             ; return s
+        mov     byte [edi + ebx], 0
+        mov     eax, edi
 .ret:
         pop     edi
         pop     esi
         pop     ebx
-        mov     esp, ebp
-        pop     ebp
-        ret
-
-; fscanf(FILE *stream, const char *fmt, ...) — tiny implementation
-; supporting only `%s` (whitespace-delimited token, no width). Returns
-; number of items matched (0 or 1).
-_fscanf:
-        push    ebp
-        mov     ebp, esp
-        sub     esp, 4
-        push    ebx
-        push    esi
-        push    edi
-        mov     ebx, [ebp + 8]       ; stream
-        mov     esi, [ebp + 12]      ; fmt
-        lea     edi, [ebp + 16]      ; first vararg
-        xor     ecx, ecx             ; matched count
-.fmt_loop:
-        mov     al, [esi]
-        test    al, al
-        jz      .fscanf_done
-        cmp     al, '%'
-        je      .pct
-        inc     esi
-        jmp     .fmt_loop
-.pct:
-        inc     esi
-        mov     al, [esi]
-        cmp     al, 's'
-        jne     .fscanf_done         ; only %s supported
-        inc     esi
-        ; Skip whitespace from input.
-.skip_ws:
-        ; Read 1 byte
-        lea     edx, [ebp - 4]
-        push    ebx
-        mov     ah, 0x3F
-        mov     ecx, 1
-        int     21h
-        pop     ebx
-        movzx   eax, ax
-        test    eax, eax
-        jz      .fscanf_done
-        movzx   eax, byte [ebp - 4]
-        cmp     al, ' '
-        je      .skip_ws
-        cmp     al, 9                ; \t
-        je      .skip_ws
-        cmp     al, 10               ; \n
-        je      .skip_ws
-        cmp     al, 13               ; \r
-        je      .skip_ws
-        ; Got first non-whitespace char. Write to dst[*edi].
-        mov     edx, [edi]           ; dst pointer
-        mov     [edx], al
-        add     edx, 1
-.read_token:
-        push    ebx
-        push    edx
-        lea     edx, [ebp - 4]
-        mov     ecx, 1
-        mov     ah, 0x3F
-        int     21h
-        pop     edx
-        pop     ebx
-        movzx   eax, ax
-        test    eax, eax
-        jz      .end_token
-        movzx   eax, byte [ebp - 4]
-        cmp     al, ' '
-        je      .end_token
-        cmp     al, 9
-        je      .end_token
-        cmp     al, 10
-        je      .end_token
-        cmp     al, 13
-        je      .end_token
-        mov     [edx], al
-        add     edx, 1
-        jmp     .read_token
-.end_token:
-        ; Null-terminate dst.
-        mov     byte [edx], 0
-        ; Increment match count, advance vararg pointer.
-        mov     ecx, 1               ; one item matched
-        add     edi, 4
-        jmp     .fmt_loop
-.fscanf_done:
-        mov     eax, ecx
-        pop     edi
-        pop     esi
-        pop     ebx
-        mov     esp, ebp
-        pop     ebp
+        leave
         ret
 
 ; ---- read ------------------------------------------------------------------
@@ -718,53 +616,9 @@ _read:
 
 ; ---- getchar ---------------------------------------------------------------
 _getchar:
-        push    ebp
-        mov     ebp, esp
-        sub     esp, 4
-        push    ebx                  ; EBX is callee-saved; this used to
-                                     ; be clobbered outright (same bug
-                                     ; _lseek had).
-        ; read(0, &local, 1)
-        lea     edx, [ebp - 4]
-        mov     ebx, 0
-        mov     ecx, 1
-        mov     ah, 0x3F
-        int     21h
-        jc      .gc_err              ; CF=1: error, not a byte count
-        movzx   eax, ax
-        test    eax, eax
-        jz      .eof
-        movzx   eax, byte [ebp - 4]
-        jmp     .done
-.gc_err:
-        ; A read error on stdin is not EOF — record it as an error so
-        ; ferror(stdin) reports it, and still return EOF to the caller.
-        push    eax                  ; AX = DOS error code
-        call    __set_errno_dos
-        add     esp, 4
         push    dword 0
-        call    __stdio_flag_ptr
+        call    _fgetc
         add     esp, 4
-        test    eax, eax
-        jz      .gc_eof_ret
-        or      byte [eax], 2
-        jmp     .gc_eof_ret
-.eof:
-        ; Mark stdin at EOF. getchar() reads raw fd 0 while feof(stdin)
-        ; passes the 0xF0 sentinel; __stdio_flag_ptr folds both onto the
-        ; same byte, so `while (!feof(stdin)) getchar();` terminates.
-        push    dword 0
-        call    __stdio_flag_ptr
-        add     esp, 4
-        test    eax, eax
-        jz      .gc_eof_ret
-        or      byte [eax], 1
-.gc_eof_ret:
-        mov     eax, -1
-.done:
-        pop     ebx
-        mov     esp, ebp
-        pop     ebp
         ret
 
 ; ---- strlen ----------------------------------------------------------------
@@ -1157,41 +1011,25 @@ _qsort:
         ; nmemb  = [ebp + 12]
         ; size   = [ebp + 16]
         ; cmp    = [ebp + 20]
-        ; Allocate `size` bytes of scratch storage; round up to 4.
+        cmp     dword [ebp + 12], 1
+        jbe     .qs_done
         mov     eax, [ebp + 16]
+        test    eax, eax
+        jz      .qs_done
         add     eax, 3
         and     eax, ~3
         sub     esp, eax
-        mov     edi, esp                ; edi = scratch ptr
-        ; if (nmemb <= 1) return
-        mov     ecx, [ebp + 12]
-        cmp     ecx, 1
-        jbe     .qs_done
-        ; for (i = 1; i < nmemb; i++)
-        mov     ebx, 1                  ; ebx = i
+        mov     edi, esp
+        mov     ebx, 1
 .qs_outer:
         cmp     ebx, [ebp + 12]
         jge     .qs_done
-        ; Save base[i] to scratch via memcpy
+        ; Copy base[i] to the scratch buffer.
         mov     eax, ebx
         imul    eax, [ebp + 16]
         add     eax, [ebp + 8]          ; eax = &base[i]
         mov     esi, eax
         mov     ecx, [ebp + 16]
-.qs_save:
-        test    ecx, ecx
-        jz      .qs_save_done
-        mov     al, [esi]
-        mov     [edi + ecx - 1 + 0], al
-        ; Iterate forward direction:
-.qs_save_done:
-        ; Actually rewrite: simple byte copy esi -> edi, ecx bytes
-        mov     ecx, [ebp + 16]
-        mov     eax, ebx
-        imul    eax, ecx
-        add     eax, [ebp + 8]
-        mov     esi, eax
-        push    ecx
         push    edi
 .qs_save2:
         mov     al, [esi]
@@ -1201,7 +1039,6 @@ _qsort:
         dec     ecx
         jnz     .qs_save2
         pop     edi
-        pop     ecx
         ; Now find insertion point: j = i; while (j>0 && cmp(&base[j-1], scratch) > 0): shift down; j--;
         mov     edx, ebx                ; edx = j
 .qs_inner:
@@ -1211,11 +1048,17 @@ _qsort:
         lea     eax, [edx - 1]
         imul    eax, [ebp + 16]
         add     eax, [ebp + 8]
-        ; Call cmp(&base[j-1], scratch)
+        ; Preserve the indices and the scratch pointer across the callback.
+        push    ebx
+        push    edi
+        push    edx
         push    edi                     ; arg2 = scratch
         push    eax                     ; arg1 = &base[j-1]
         call    [ebp + 20]
         add     esp, 8
+        pop     edx
+        pop     edi
+        pop     ebx
         cmp     eax, 0
         jle     .qs_insert
         ; Shift base[j-1] down to base[j]: memcpy(&base[j], &base[j-1], size)
@@ -1259,6 +1102,7 @@ _qsort:
         inc     ebx
         jmp     .qs_outer
 .qs_done:
+        lea     esp, [ebp - 12]
         pop     ebx
         pop     edi
         pop     esi
@@ -2636,20 +2480,32 @@ _printf_legacy:
         inc     esi
         ; Parse flags and width.
         xor     ecx, ecx              ; width
-        mov     byte [ebp - 4], 0     ; zero_pad flag
-        mov     byte [ebp - 8], 0     ; ll-length flag (set by `ll` in .eatlen)
+        mov     dword [ebp - 4], 0   ; bit 0 pads with zeros, bit 1 aligns left
+        mov     byte [ebp - 8], 0    ; long long
 .flags:
         mov     al, [esi]
         cmp     al, '0'
+        je      .zero
+        cmp     al, '-'
         jne     .nf
-        ; '0' as a flag only if followed by another digit; otherwise it's
-        ; a zero-width specifier (rare). Simpler: mark zero-pad and let
-        ; the width loop consume subsequent digits.
-        mov     byte [ebp - 4], 1
+        or      byte [ebp - 4], 2
+        inc     esi
+        jmp     .flags
+.zero:
+        or      byte [ebp - 4], 1
         inc     esi
         jmp     .flags
 .nf:
-        ; Read width digits.
+        cmp     al, '*'
+        jne     .wd
+        inc     esi
+        mov     ecx, [edi]
+        add     edi, 4
+        test    ecx, ecx
+        jns     .wend
+        neg     ecx
+        or      byte [ebp - 4], 2
+        jmp     .wend
 .wd:
         mov     al, [esi]
         cmp     al, '0'
@@ -2663,15 +2519,20 @@ _printf_legacy:
         inc     esi
         jmp     .wd
 .wend:
-        ; Optional precision: '.' followed by digits.
-        xor     edx, edx              ; precision (default 0; conversions
-                                      ; that need a default differ)
-        mov     dl, 0xFF              ; sentinel: no precision specified
-        mov     al, [esi]
-        cmp     al, '.'
+        mov     edx, -1              ; unspecified precision
+        cmp     byte [esi], '.'
         jne     .lenp
         inc     esi
         xor     edx, edx
+        cmp     byte [esi], '*'
+        jne     .pd
+        inc     esi
+        mov     edx, [edi]
+        add     edi, 4
+        test    edx, edx
+        jns     .lenp
+        mov     edx, -1
+        jmp     .lenp
 .pd:
         mov     al, [esi]
         cmp     al, '0'
@@ -2685,11 +2546,7 @@ _printf_legacy:
         inc     esi
         jmp     .pd
 .lenp:
-        ; Eat length specifiers. `h`, `hh`, `z`, `L`, and a single `l`
-        ; are consumed but otherwise ignored (we treat the affected arg
-        ; as 32-bit). A double `ll` sets [ebp-8] so the conversion
-        ; dispatch (currently only %llx/%llX) can read 8 bytes from the
-        ; va list instead of 4.
+        ; Read eight bytes for a long long argument.
 .eatlen:
         mov     al, [esi]
         cmp     al, 'l'
@@ -2734,14 +2591,43 @@ _printf_legacy:
         je      .pd_char
         cmp     al, 'p'
         je      .pd_ptr
+        cmp     al, '%'
+        je      .pd_pcent
+.float_formats:
+        cmp     al, 'G'
+        je      .pd_flt
+        cmp     al, 'F'
+        je      .pd_flt
+        cmp     al, 'E'
+        je      .pd_flt
         cmp     al, 'f'
         je      .pd_flt
         cmp     al, 'g'
         je      .pd_flt
         cmp     al, 'e'
-        je      .pd_flt
-        cmp     al, '%'
-        je      .pd_pcent
+        jne     .unknown_format
+.pd_flt:
+        ; Generated C code can use all three registers as scratch space.
+        push    esi
+        push    edi
+        push    ebx
+        push    dword [ebp - 4]
+        push    ecx
+        push    edx
+        movzx   eax, al
+        push    eax
+        push    dword [edi + 4]
+        push    dword [edi]
+        call    ___uc_format_float
+        add     esp, 24
+        pop     ebx
+        pop     edi
+        pop     esi
+        add     edi, 8
+        add     ebx, eax
+        jmp     .next
+
+.unknown_format:
         ; Unknown — output the literal '%' + char and move on.
         mov     edx, '%'
         call    __stdio_putc_con
@@ -2757,49 +2643,66 @@ _printf_legacy:
         jmp     .next
 
 .pd_char:
-        ; %c — eat one int from args, print low byte.
-        mov     eax, [edi]
+        mov     edx, 1
+        mov     eax, edi
         add     edi, 4
-        mov     edx, eax
-        call    __stdio_putc_con
-        inc     ebx
-        jmp     .next
-
+        push    esi
+        mov     esi, 1
+        jmp     .ss_width
 .pd_str:
-        ; %s — eat a char* from args, print until NUL or precision exhausted.
         mov     eax, [edi]
         add     edi, 4
-        ; precision: dl = 0xFF (sentinel) means no limit.
-        push    edi
-        push    ecx
-        mov     edi, eax              ; src
-        ; If dl == 0xFF, use a huge limit.
-        cmp     dl, 0xFF
-        je      .ss_unl
-        movzx   ecx, dl
-        jmp     .ss_loop
-.ss_unl:
-        mov     ecx, -1
-.ss_loop:
-        test    ecx, ecx
+        push    esi
+        xor     esi, esi
+.ss_len:
+        cmp     esi, edx
+        je      .ss_width
+        cmp     byte [eax + esi], 0
+        je      .ss_width
+        inc     esi
+        jmp     .ss_len
+.ss_width:
+        sub     ecx, esi
+        add     ebx, esi
+        test    byte [ebp - 4], 2
+        jnz     .ss_print
+        call    .ss_pad
+.ss_print:
+        test    esi, esi
         jz      .ss_done
-        mov     al, [edi]
-        test    al, al
-        jz      .ss_done
-        movzx   edx, al
-        push    ecx
+        movzx   edx, byte [eax]
         call    __stdio_putc_con
-        pop     ecx
-        inc     edi
+        inc     eax
+        dec     esi
+        jmp     .ss_print
+.ss_done:
+        call    .ss_pad
+        pop     esi
+        jmp     .next
+.ss_pad:
+        test    ecx, ecx
+        jle     .ss_end
+        mov     edx, ' '
+        call    __stdio_putc_con
         inc     ebx
         dec     ecx
-        jmp     .ss_loop
-.ss_done:
-        pop     ecx
-        pop     edi
-        jmp     .next
+        jmp     .ss_pad
+.ss_end:
+        ret
 
+.pd_wide:
+        push    dword [ebp - 4]
+        push    ecx
+        push    dword [edi + 4]
+        push    dword [edi]
+        call    _printf_emit_wide
+        add     esp, 16
+        add     edi, 8
+        add     ebx, eax
+        jmp     .next
 .pd_dec:
+        cmp     byte [ebp - 8], 0
+        jne     .pd_wide
         mov     eax, [edi]
         add     edi, 4
         movzx   edx, byte [ebp - 4]
@@ -2811,6 +2714,8 @@ _printf_legacy:
         jmp     .next
 
 .pd_udec:
+        cmp     byte [ebp - 8], 0
+        jne     .pd_wide
         mov     eax, [edi]
         add     edi, 4
         movzx   edx, byte [ebp - 4]
@@ -2907,21 +2812,6 @@ _printf_legacy:
         add     esp, 4
         jmp     .next
 
-.pd_flt:
-        ; %f / %g / %e — naive lowering: print "<int>.<frac>" with
-        ; precision (default 6). The arg is a double on the cdecl stack
-        ; — 8 bytes.
-        fld     qword [edi]
-        add     edi, 8
-        cmp     dl, 0xFF
-        jne     .pf_pgo
-        mov     edx, 6
-.pf_pgo:
-        push    edx
-        call    _printf_emit_double
-        add     esp, 4
-        jmp     .next
-
 .done:
         mov     eax, ebx
         pop     edi
@@ -3005,18 +2895,6 @@ _printf_emit_udec:
         mov     [edi], dl
         test    eax, eax
         jnz     .l
-        ; Width/zero-pad may not be on the stack if caller is the float
-        ; helper (which calls us without those args). Detect by checking
-        ; the literal stack frame size — but simpler: the float helper
-        ; doesn't use width/zero-pad anyway, so it's safe to read whatever
-        ; happens to be there as long as we don't crash. The width path
-        ; still works for direct printf calls.
-        ;
-        ; The safer route: the float helper passes (ebx=0 sign, edi=digits)
-        ; and would call _emit_padded_digits (no width). We do the same
-        ; here when this function was called WITHOUT width pushed.
-        ; In practice, printf always pushes width+zero_pad before calling
-        ; us, so the [ebp+8]/[ebp+12] reads are valid.
         push    dword [ebp + 12]
         push    dword [ebp + 8]
         push    edi
@@ -3230,6 +3108,8 @@ _emit_padded_digits_wp:
 .ns:
         test    eax, eax
         jle     .nopad
+        test    ebx, 2
+        jnz     .nopad
         ; If zero_pad, emit sign first then pad with '0'. Else pad
         ; with spaces then sign.
         test    ebx, ebx
@@ -3296,6 +3176,15 @@ _emit_padded_digits_wp:
 .rc_w:
         cmp     eax, dword [ebp + 16]    ; field width wider?
         jge     .rc_r
+        test    ebx, 2
+        jz      .total
+.trailing:
+        mov     edx, ' '
+        call    __stdio_putc_con
+        inc     eax
+        cmp     eax, [ebp + 16]
+        jl      .trailing
+.total:
         mov     eax, [ebp + 16]
 .rc_r:
         pop     ebx
@@ -3305,118 +3194,46 @@ _emit_padded_digits_wp:
         pop     ebp
         ret
 
-; ---- print double on st(0) with given precision ----------------------------
-; In:  st(0) = value, [esp + 4] = precision (digits after .)
-;
-; Strategy: scale by 10^precision, round-to-nearest via the default FCW,
-; then split into integer/fractional parts. Emit integer-part decimals
-; via _printf_emit_udec, then '.', then `precision` digits with leading
-; zeros. This avoids the truncation drift you get from per-digit
-; fistp + multiply-by-10.
-_printf_emit_double:
+; AL selects signed or unsigned decimal. Divide each word by ten.
+_printf_emit_wide:
         push    ebp
         mov     ebp, esp
-        sub     esp    , 64
+        sub     esp, 24
         push    esi
         push    edi
         push    ebx
-        ; Save the value (st0 currently) into a local first, then
-        ; reset the FPU so prior state can't bias our scaling/rounding.
-        ; Caller pushes the value as st0, but if there are stale
-        ; entries below it (e.g. from a leaked previous call) they'd
-        ; throw off the multiply chain.
-        fstp    qword [ebp - 16]      ; save value, drop it from FPU
-        finit                          ; reset FPU to default 80-bit/nearest
-        fld     qword [ebp - 16]      ; reload value as st0
-        ; Detect sign.
-        ftst
-        fnstsw  ax
-        sahf
-        jae     .nonneg
-        push    eax
-        mov     edx, '-'
-        call    __stdio_putc_con
-        pop     eax
-        fchs
-.nonneg:
-        mov     ecx, [ebp + 8]      ; precision
-        test    ecx, ecx
-        jnz     .with_frac
-        ; precision==0 → round-to-nearest integer.
-        fistp   dword [ebp - 16]
-        mov     eax, [ebp - 16]
-        push    dword 0              ; zero_pad
-        push    dword 0              ; width
-        call    _printf_emit_udec
-        add     esp, 8
-        jmp     .end
-.with_frac:
-        ; Multiply value by 10^precision (loop, default rounding).
-.scale:
-        test    ecx, ecx
-        jz      .scaled
-        push    dword 10
-        fild    dword [esp]
-        add     esp, 4
-        fmulp   st1, st0
-        dec     ecx
-        jmp     .scale
-.scaled:
-        ; Round to nearest 32-bit int.
-        fistp   dword [ebp - 16]
-        mov     eax, [ebp - 16]
-        ; Compute 10^precision in EBX.
-        mov     ebx, 1
-        mov     ecx, [ebp + 8]
-.pow:
-        test    ecx, ecx
-        jz      .pow_done
-        imul    ebx, ebx, 10
-        dec     ecx
-        jmp     .pow
-.pow_done:
-        ; eax / ebx = integer; eax % ebx = fractional.
+        xor     ebx, ebx
+        cmp     al, 'u'
+        je      .digits
+        cmp     dword [ebp + 12], 0
+        jge     .digits
+        inc     ebx
+        neg     dword [ebp + 8]
+        adc     dword [ebp + 12], 0
+        neg     dword [ebp + 12]
+.digits:
+        lea     edi, [ebp - 1]
+        mov     byte [edi], 0
+        mov     ecx, 10
+.loop:
         xor     edx, edx
-        div     ebx
-        mov     [ebp - 20], eax     ; integer part
-        mov     [ebp - 24], edx     ; fractional part
-        ; Emit integer.
-        mov     eax, [ebp - 20]
-        push    dword 0              ; zero_pad
-        push    dword 0              ; width
-        call    _printf_emit_udec
-        add     esp, 8
-        ; Emit '.'.
-        mov     edx, '.'
-        call    __stdio_putc_con
-        ; Render fractional digits into a buffer with leading zeros.
-        ; Buffer at [ebp - 56 .. ebp - 33]; we lay out right-to-left.
-        mov     ecx, [ebp + 8]      ; precision (buffer length)
-        lea     esi, [ebp - 33]     ; one-past-end
-        mov     byte [esi], 0
-        mov     eax, [ebp - 24]     ; fractional value
-.fd:
-        test    ecx, ecx
-        jz      .fdone
-        xor     edx, edx
-        mov     edi, 10
-        div     edi
+        mov     eax, [ebp + 12]
+        div     ecx
+        mov     [ebp + 12], eax
+        mov     eax, [ebp + 8]
+        div     ecx
+        mov     [ebp + 8], eax
         add     dl, '0'
-        dec     esi
-        mov     [esi], dl
-        dec     ecx
-        jmp     .fd
-.fdone:
-.fp:
-        mov     al, [esi]
-        test    al, al
-        jz      .end
-        movzx   edx, al
-        call    __stdio_putc_con
-        inc     esi
-        jmp     .fp
-.end:
-        ; FPU should already be empty (we popped at fistp); leave it so.
+        dec     edi
+        mov     [edi], dl
+        or      eax, [ebp + 12]
+        jnz     .loop
+        push    dword [ebp + 20]
+        push    dword [ebp + 16]
+        push    edi
+        push    ebx
+        call    _emit_padded_digits_wp
+        add     esp, 16
         pop     ebx
         pop     edi
         pop     esi
@@ -3582,11 +3399,44 @@ _ceil:
         pop     ebp
         ret
 _pow:
-        ; pow(x, y) = exp(y * log(x)); approximate with FPU
-        ; F2XM1 expects |x| <= 1 so this is a rough impl. Many tests
-        ; pass simple powers like 2^N which FYL2X+F2XM1 handle directly.
         push    ebp
         mov     ebp, esp
+        ; For integer exponents, square the base at each step. A trip
+        ; through log2 can change an exact integer by one unit in the
+        ; last place. Integer exponents also allow a negative base.
+        sub     esp, 4
+        fld     qword [ebp + 16]
+        fist    dword [esp]
+        fild    dword [esp]
+        fucompp
+        fnstsw  ax
+        sahf
+        jp      .fractional
+        jne     .fractional
+        mov     ecx, [esp]
+        fld1
+        fld     qword [ebp + 8]
+        test    ecx, ecx
+        jns     .power
+        neg     ecx
+        fld1
+        fdivrp  st1, st0
+.power:
+        shr     ecx, 1
+        jnc     .even
+        fmul    st1, st0
+.even:
+        test    ecx, ecx
+        jz      .done
+        fmul    st0, st0
+        jmp     .power
+.done:
+        fstp    st0
+        mov     esp, ebp
+        pop     ebp
+        ret
+.fractional:
+        ; Compute the integer and fractional parts of y * log2(x).
         fld     qword [ebp + 16]      ; y
         fld     qword [ebp + 8]       ; x
         fyl2x                         ; st0 = y * log2(x)
@@ -4621,18 +4471,28 @@ _fseek:
         push    dword [ebp + 8]
         call    __stdio_flag_ptr
         add     esp, 4
-        test    eax, eax
+        mov     ebx, eax
+        mov     ecx, [ebp + 12]
+        test    ebx, ebx
         jz      .fsk_call
-        and     byte [eax], 0xFE            ; clear EOF, keep error
+        cmp     dword [ebp + 16], 1
+        jne     .fsk_call
+        test    byte [ebx], 4
+        jz      .fsk_call
+        dec     ecx                         ; SEEK_CUR includes the pending byte
 .fsk_call:
-        push    dword [ebp + 16]            ; whence
-        push    dword [ebp + 12]            ; offset
-        push    dword [ebp + 8]             ; fd
+        push    dword [ebp + 16]
+        push    ecx
+        push    dword [ebp + 8]
         call    _lseek
         add     esp, 12
         cmp     eax, -1
         je      .fsk_err
-        xor     eax, eax                    ; success -> 0
+        test    ebx, ebx
+        jz      .ok
+        and     byte [ebx], 2               ; keep the error flag
+.ok:
+        xor     eax, eax
         jmp     .fsk_done
 .fsk_err:
         mov     eax, -1
@@ -4653,6 +4513,19 @@ _ftell:
         push    dword [ebp + 8]             ; fd
         call    _lseek
         add     esp, 12
+        mov     ebx, eax
+        push    dword [ebp + 8]
+        call    __stdio_flag_ptr
+        add     esp, 4
+        test    eax, eax
+        jz      .done
+        test    byte [eax], 4
+        jz      .done
+        cmp     ebx, -1
+        je      .done
+        dec     ebx
+.done:
+        mov     eax, ebx
         pop     ebx
         mov     esp, ebp
         pop     ebp
@@ -4688,7 +4561,7 @@ _clearerr:
         add     esp, 4
         test    eax, eax
         jz      .ce_done
-        mov     byte [eax], 0
+        and     byte [eax], 4
 .ce_done:
         mov     esp, ebp
         pop     ebp
@@ -5140,12 +5013,7 @@ _access:
         ret
 
 ; clock(): coarse counter that increments per call. Used by stdlib
-; benchmarks; not tied to wall time. Real time() / mktime() /
-; gettimeofday() live in addons/gnu/micropython/uc386-dos/
-; time_real_uc386dos.c, which reads INT 21h AH=0x2A/0x2C via
-; _dos_get_datetime and converts via Howard Hinnant's days-from-civil
-; algorithm. axtls's cert-verification path needs real epoch math,
-; which is more than makes sense in asm.
+; benchmarks. The calendar functions in calendar.c read the DOS clock.
         section .data
 _clock_counter: dd 0
         section .text
@@ -5974,17 +5842,49 @@ _dos_argv0:
         pop     ebx
         ret
 
-; ---- ungetc(c, stream): simple one-byte unget --------------------------------
+; Save one byte per stream. Bit 2 indicates that a byte is available.
         section .bss
-_ungetc_buf:    resd 1                      ; -1 = empty, else the byte
+__stdio_pushback: resb 256
         section .text
 _ungetc:
         push    ebp
         mov     ebp, esp
-        mov     eax, [ebp + 8]
-        mov     [_ungetc_buf], eax
-        mov     esp, ebp
-        pop     ebp
+        cmp     dword [ebp + 8], -1
+        je      .failed
+        push    dword [ebp + 12]
+        call    __stdio_flag_ptr
+        add     esp, 4
+        test    eax, eax
+        jz      .failed
+        test    byte [eax], 4
+        jnz     .failed
+        and     byte [eax], 0xfe
+        or      byte [eax], 4
+        sub     eax, _stdio_flags
+        movzx   edx, byte [ebp + 8]
+        mov     [__stdio_pushback + eax], dl
+        mov     eax, edx
+        leave
+        ret
+.failed:
+        mov     eax, -1
+        leave
+        ret
+
+__stdio_take_byte:
+        push    dword [esp + 4]
+        call    __stdio_flag_ptr
+        add     esp, 4
+        test    eax, eax
+        jz      .empty
+        test    byte [eax], 4
+        jz      .empty
+        and     byte [eax], 0xfb
+        sub     eax, _stdio_flags
+        movzx   eax, byte [__stdio_pushback + eax]
+        ret
+.empty:
+        mov     eax, -1
         ret
 
 ; ---- mbtowc / wctomb: 1-byte-per-char passthrough (no UTF-8) -----------------
@@ -6159,14 +6059,16 @@ _bsearch:
 .loop:
         test    ecx, ecx
         jz      .miss
-        ; Call compar(key, current).
-        push    ecx                         ; preserve nmemb
-        push    esi                         ; element ptr (also passed as arg)
-        push    edi                         ; key
-        mov     eax, [ebp + 24]             ; compar
-        call    eax
-        add     esp, 8
+        ; Keep the search state across a call to a C comparison function.
+        push    ebx
+        push    ecx
+        push    esi
+        push    edi
+        call    [ebp + 24]
+        pop     edi
+        pop     esi
         pop     ecx
+        pop     ebx
         test    eax, eax
         jz      .hit
         add     esi, ebx
@@ -6673,8 +6575,8 @@ _getline:
 _atan:
         push    ebp
         mov     ebp, esp
-        fld1
         fld     qword [ebp + 8]
+        fld1
         fpatan
         mov     esp, ebp
         pop     ebp
@@ -6701,7 +6603,6 @@ _asin:
         fld1                                ; 1, x*x, x
         fsubrp  st1, st0                    ; 1-x*x, x
         fsqrt                               ; sqrt(1-x*x), x
-        fxch    st1                         ; x, sqrt(1-x*x)
         fpatan                              ; atan2(x, sqrt(1-x*x))
         mov     esp, ebp
         pop     ebp
@@ -6717,6 +6618,7 @@ _acos:
         fld1                                ; 1, x*x, x
         fsubrp  st1, st0                    ; 1-x*x, x
         fsqrt                               ; sqrt(1-x*x), x
+        fxch    st1                         ; x, sqrt(1-x*x)
         fpatan                              ; atan2(sqrt(1-x*x), x)
         mov     esp, ebp
         pop     ebp

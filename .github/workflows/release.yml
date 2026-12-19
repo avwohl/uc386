@@ -105,9 +105,6 @@ jobs:
           done
           ls -la build/exe/
 
-      - name: Build addon binaries (FOSS tarball)
-        run: python -m addons.harness.package --version "${{ steps.ver.outputs.version }}" --foss-only
-
       - name: Path A smoke — build a .exe via nasm + upyle
         # Validates `addons/harness/exe.py` end-to-end: uc386 → .asm,
         # nasm → .obj (OMF), upyle → .exe (MZ+LE bound to DOS/32A,
@@ -128,44 +125,11 @@ jobs:
           file /tmp/exe-smoke/true.exe | grep -qi "DOS/32A" \
             || (echo "FAIL: true.exe isn't DOS/32A-bound" && exit 1)
 
-      - name: Build BWK awk
-        # Bison 3.x's awkgram.tab.c output uses typedef chains that
-        # uc386 currently misparses inside function bodies (works fine
-        # with the bison 2.3 the dev host has via brew). Don't fail
-        # the release on this — the FOSS tarball ships without awk in
-        # the meantime. Tracked as a known-issue.
-        continue-on-error: true
-        run: |
-          cd addons/gnu/awk-bwk
-          ./fetch.sh
-          ./build.sh
-          ls -la build/awk.bin
+      - name: Build and test BWK awk and Doom
+        run: ci/build_ports.sh
 
-      - name: Repackage with awk
-        if: success()
-        run: python -m addons.harness.package --version "${{ steps.ver.outputs.version }}" --foss-only
-
-      # The MicroPython port moved out to its own repo
-      # (github.com/avwohl/freedos_micro_python), so the build +
-      # repackage steps that lived here are gone: `addons/gnu/
-      # micropython/` no longer exists and the `cd` into it failed on
-      # every release, surviving only because it was
-      # continue-on-error. The follow-on repackage then re-ran
-      # package.py for nothing. CI for that port belongs in its repo.
-
-      - name: Build games-scripts tarball
-        run: python -m addons.harness.package --version "${{ steps.ver.outputs.version }}" --games-only
-
-      - name: Build Doom binary (boots end-to-end under dos_emu)
-        # Best-effort: if the upstream URL flakes or a uc386 regression
-        # lands, the games tarball still ships scripts. The repackage
-        # step below picks up the binary if it built.
-        continue-on-error: true
-        run: |
-          cd addons/games/doom
-          ./fetch.sh
-          ./build.sh
-          ls -la build/doom.bin
+      - name: Build release archives
+        run: python -m addons.harness.package --version "${{ steps.ver.outputs.version }}"
 
       - name: Try doom.exe (DOS/32A bind)
         # Speculative — feed doom.asm through the .exe pipeline and
@@ -184,37 +148,23 @@ jobs:
               echo "(doom.exe didn't build — see error above)"
           fi
 
-      - name: Repackage games with doom.bin
-        if: success()
-        run: python -m addons.harness.package --version "${{ steps.ver.outputs.version }}" --games-only
-
       - name: Generate comparison table
         run: python -m addons.harness.compare --write
 
       - name: Smoke-test the FOSS tarball end-to-end
-        # Catches packaging regressions that the dev-tree pytest can't
-        # see — paths inside the tarball, missing license files, the
-        # tarball-mode bin lookup in the smoke tests. Extracts the
-        # tarball, runs `python test_addons.py`, asserts every
-        # binary passes (17 manifest-driven + awk if it shipped).
-        # The tarball runner already returns rc=1 on any failure, so
-        # we just propagate that.
         run: |
           mkdir -p /tmp/foss-smoke
           tar xzf dist/uc386-foss-addons-*.tar.gz -C /tmp/foss-smoke
           cd /tmp/foss-smoke/uc386-foss
+          test -s awk.bin
           python test_addons.py
 
       - name: Smoke-test the games tarball end-to-end
-        # Same idea for the games tarball: extract, run the doom smoke
-        # test against the shipped bin/doom/doom.bin (which the
-        # tarball-mode bin discovery in test_doom_smoke.py finds
-        # alongside the test). Skips cleanly if doom.bin didn't ship
-        # (build failed earlier in this run).
         run: |
           mkdir -p /tmp/games-smoke
           tar xzf dist/uc386-games-build-scripts-*.tar.gz -C /tmp/games-smoke
           cd /tmp/games-smoke/uc386-games/doom
+          test -s ../bin/doom/doom.bin
           python -m pytest test_doom_smoke.py -v
 
       - name: Upload artifacts

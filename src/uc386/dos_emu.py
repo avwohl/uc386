@@ -2854,7 +2854,8 @@ def _is_already_bundled(text: str) -> bool:
     return False
 
 
-def bundle_text(user_text: str, *, selective_libc: bool = True) -> str:
+def bundle_text(user_text: str, *, selective_libc: bool = True,
+                integer_print_calls: int = 0) -> str:
     """Pure-text version of bundle_user_asm: take user asm and return
     user+libc combined text. Used by both the runtime path
     (`bundle_user_asm` writes a temp file) and the compile-time path
@@ -2865,21 +2866,22 @@ def bundle_text(user_text: str, *, selective_libc: bool = True) -> str:
     """
     if _is_already_bundled(user_text):
         return user_text
-    libc_syms = _libc_provided_symbols()
+    from .runtime import C_SYMBOLS, library_text
+    libc_syms = _libc_provided_symbols() | C_SYMBOLS
     user_syms = _user_defined_symbols(user_text)
+    seeds = _user_referenced_symbols(user_text)
+    libc_text = library_text(LIBC_ASM_PATH.read_text(), user_text, seeds, user_syms,
+                             selective_libc, integer_print_calls)
 
     if selective_libc:
         from upeep386 import parse_libc
-        libc_text = LIBC_ASM_PATH.read_text()
         parsed = parse_libc(libc_text)
         for name in list(parsed.functions):
-            if name.lstrip("_") in user_syms:
+            if name.removeprefix("_") in user_syms:
                 del parsed.functions[name]
-        seeds = _user_referenced_symbols(user_text)
         needed = parsed.transitive_closure(seeds)
         libc_text = parsed.emit(needed)
     else:
-        libc_text = LIBC_ASM_PATH.read_text()
         for name in libc_syms & user_syms:
             libc_text = _strip_libc_function(libc_text, name)
 

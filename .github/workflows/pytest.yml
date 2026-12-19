@@ -40,7 +40,7 @@ jobs:
       # path always builds fresh. apt + brew both ship nasm.
       run: |
         if [ "$RUNNER_OS" = "Linux" ]; then
-          sudo apt-get update -y && sudo apt-get install -y nasm
+          sudo apt-get update -y && sudo apt-get install -y nasm bison
         else
           brew install nasm
         fi
@@ -74,14 +74,10 @@ jobs:
         pip install "upeep386 @ git+https://github.com/avwohl/upeep386@main"
         pip install "upyle @ git+https://github.com/avwohl/pyle@main"
         pip install -e .
+    - name: Build and test BWK awk and Doom
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.x'
+      run: ci/build_ports.sh
     - name: Run tests
-      # tests/ — uc386 unit tests (1320 cases, no external deps).
-      # addons/ — addon smoke tests (doom, micropython REPL).
-      # The addon tests skip cleanly when their .bin artifacts
-      # don't exist (binaries are derived from upstream sources via
-      # per-addon fetch.sh + build.sh, not checked in). Adding
-      # addons/ to CI guards future addon-side test additions
-      # without forcing CI to compile large upstream sources.
       run: pytest tests/ addons/ -v --tb=short
 
   uc80-programs:

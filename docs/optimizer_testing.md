@@ -35,11 +35,13 @@ Each program must exit with status 0 and produce the reference output.
 The comparison converts DOS line endings to LF. The CI artifact
 `uc386-uc80-results` contains the JUnit XML results.
 
-With uc386 0.3.1 and upeep386 0.2.2, 813 of the 1,005 programs passed.
-The [list of known failures](../ci/uc80_known.csv) has 192 entries.
-The optimizer now preserves the return value after an indirect store.
-This change corrects `gsl-ran3` and `lc-952`. The reference outputs
-did not change.
+All 1,005 programs passed with uc386 0.4.0. The
+[list of known failures](../ci/uc80_known.csv) now contains only the
+column names. The test sources, inputs and reference outputs did not
+change. The corrections apply to the compiler and DOS library.
+
+In uc386 0.3.1, 813 programs passed. The table shows the 192 failures
+in that release.
 
 | Failure | Programs |
 |---|---:|
@@ -90,6 +92,47 @@ including known failures, and returns a nonzero status if any program fails.
 Image bytes measure size. The emulator counts executed instructions.
 These counts cannot establish a speed gain in 386 clock cycles.
 
+## Check which output routines the linker includes
+
+Run this comparison to measure the effect of the floating-point formatter.
+
+```sh
+python3 check_shared.py ../uc80 -o output.csv --controls full-printf
+```
+
+The default build can omit the floating-point formatter. All calls to
+`printf` and `fprintf` must be direct and have no floating-point arguments.
+The compiler checks the argument types. The linker checks the references
+in the assembly. An indirect reference, a variable argument list passed to
+`vprintf` or `vfprintf`, or missing type data keeps the full formatter.
+The linker does not examine format strings or test inputs.
+
+The `full-printf` control keeps the formatter for all calls to these
+functions. Both builds use the same integer output routines.
+One example prints its argument count. It takes 1,520 bytes by
+default and 4,036 bytes with the full formatter.
+
+### Results for the DOS linker
+
+This general size optimization passed the 1% rule. We compared both
+settings with uc80 `2642add`, uc_core 0.6.0 and upeep386 0.2.2.
+All 1,005 programs gave the correct results with both settings.
+The 1,000 scored programs omit V7 `exp` and the four extra loop tests.
+
+| Programs | Smaller images | Larger images | Reduction in bytes | Increase in instructions |
+|---|---:|---:|---:|---:|
+| All 1,005 | 525 | 0 | 31.3278% | 0.0062% |
+| Scored 1,000 | 520 | 0 | 31.1615% | 0.0059% |
+
+The percentages use geometric means. The baseline is this version with
+the **full formatter**. The percentages do not compare releases.
+The example that prints its argument count took 1,516 bytes in 0.3.1.
+
+Twelve programs executed more instructions. In `asin`, the omission of
+the formatter made `atan` the last function in the code section.
+The assembler optimizer kept the stack frame for that function.
+Its 15 calls took 45 more instructions in total.
+
 ## Results of the first comparison
 
 We measured the optional passes with uc386 `520773f`, uc_core `182478b`
@@ -137,18 +180,35 @@ Only direct call evaluation saved 1% in image size on this subset.
 The 194 failures in that run prevented a complete comparison. All 12 optional passes
 remain off by default. The common optimizer still runs in the default build.
 
-## Additional local tests
+## Test the ports
 
-The uc80 program job uses the default uc386 settings. It does not need
-the optional addon binaries. We built the addons separately.
+The Linux job for the latest Python and the release job both run
+[ci/build_ports.sh](../ci/build_ports.sh). To repeat this test locally,
+install Bison, NASM, a host C compiler and the test dependencies.
+Run `ci/build_ports.sh` in the uc386 directory.
 
-- The AWK build used the DOS time implementation from
-  `freedos_micro_python`. A temporary header disabled `SA_SIGINFO` because
-  the DOS headers lack `siginfo_t`.
-- For DOOM, we gave each local `anim_t` type a separate name.
-  A temporary header kept the Boolean macros out of the enum.
-  The emulator supplies `HOME` in the guest environment.
-- With upeep386 0.2.1, we stopped the MicroPython build after 70 minutes
-  in the compiler. With upeep386 0.2.2, the full build took 9 minutes
-  49 seconds. All 164 FreeDOS MicroPython tests passed with the default
-  settings and with `--no-peephole`. See the [build results](../CHANGELOG.md#031--2026-12-19).
+- BWK awk builds with the standard DOS headers. The five tests passed
+  with parsers from Bison 2.3 and 3.8.2.
+- Doom builds from 58 source files. Each file can declare its own
+  `anim_t`. The startup test checks initialization through the WAD loader.
+  The emulator supplies `HOME`. The test has no WAD and stops before play.
+
+The release job checks that each archive contains its binary. It then
+runs the tests from the extracted archives. The optional DOS/32A build
+of `doom.exe` is separate from the required `doom.bin` test.
+
+## FreeDOS MicroPython
+
+The port has its own repository. We used FreeDOS MicroPython 0.2.4
+and the local uc386 wheel to compile 242 source files.
+The image took 617,904 bytes. All 164 port tests and all 584 uc386
+unit and addon tests passed with this image.
+
+An earlier build passed the startup test but failed four port tests.
+The compiler rounded a product of two `long double` values to
+four bytes. The DOS target uses eight bytes for this type.
+The new regression test checks the size and arithmetic result with
+both optimizers on and off.
+
+The 0.3.1 image took 611,824 bytes. The new image uses 6,080 more bytes.
+See the [0.3.1 results](../CHANGELOG.md#031--2026-12-19).

@@ -39,9 +39,12 @@ def measure(job):
             try:
                 # Each build starts with a private copy of the same optimized tree.
                 tree, opt = deepcopy((unit, optimizer))
-                _, code = main.generate(tree, opt, src.stem, None if control == "default" else control)
-                if code not in cache:
-                    out.write_text(main.finish_assembly(code))
+                test_pass = None if control in ("default", "full-printf") else control
+                gen, code = main.generate(tree, opt, src.stem, test_pass)
+                calls = 0 if control == "full-printf" else gen.integer_print_calls
+                key = code, calls
+                if key not in cache:
+                    out.write_text(main.finish_assembly(code, integer_print_calls=calls))
                     res = assemble_and_run(out, stdin_bytes=stdin.encode(), bundle_libc=False,
                                            keep_intermediate=True, timeout_seconds=480,
                                            instruction_limit=INSTRUCTION_LIMIT)
@@ -51,9 +54,9 @@ def measure(job):
                     output = res.stdout.replace("\r\n", "\n")
                     status = "pass" if output == want and res.exit_code == 0 else "wrong"
                     detail = "" if status == "pass" else repr((res.exit_code, output[:60], want[:60]))
-                    cache[code] = (status, len(image), res.instructions_executed,
+                    cache[key] = (status, len(image), res.instructions_executed,
                                    hashlib.sha256(image).hexdigest(), detail)
-                rows.append((name, control, *cache[code]))
+                rows.append((name, control, *cache[key]))
             except Exception as exc:
                 rows.append((name, control, "error", "", "", "", str(exc)[:240]))
             if control == "default" and rows[-1][2] != "pass":
@@ -66,7 +69,8 @@ def run():
     ap.add_argument("uc80", type=Path)
     ap.add_argument("-j", type=int, default=3)
     ap.add_argument("-o", type=Path, required=True)
-    ap.add_argument("--controls", nargs="+", choices=sorted(main.CONTROLS), default=sorted(main.CONTROLS))
+    ap.add_argument("--controls", nargs="+", choices=sorted(set(main.CONTROLS) | {"full-printf"}),
+                    default=sorted(main.CONTROLS))
     args = ap.parse_args()
     jobs = [(p.name, p.source, p.stdin, p.expected, args.controls)
             for p in load_programs(args.uc80)]

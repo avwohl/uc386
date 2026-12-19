@@ -3,6 +3,35 @@
 Notable changes to uc386. Releases before 0.2.5 are described on the
 [GitHub releases page](https://github.com/avwohl/uc386/releases).
 
+## 0.4.0 — 2026-12-19
+
+- Keep typedef names separate when the compiler combines C files.
+  A typedef in another file could change the size of a value.
+- Allow a C object or function named `start`. Add the integer constant
+  macros to `stdint.h`. Keep Boolean macros in `stdbool.h`.
+- Use the DOS date and time for `time`. The DOS clock has no time zone.
+  The library uses the same calendar for `localtime` and `gmtime`.
+  The signed 32-bit `time_t` range ends in 2038.
+- Add formatted input for byte streams and strings. Keep one byte of
+  input for `ungetc` on each stream. Add `strtok` and math functions.
+- Correct 64-bit decimal output, field widths, precision and floating-point
+  output. Omit the floating-point formatter when the compiler and linker
+  can show that the program cannot use it.
+- Correct mixed integer and floating-point conversions. Round x87
+  arithmetic to the declared precision. Keep the full precision of
+  `long double` in arithmetic expressions. Correct inverse trigonometric
+  functions and powers with integer exponents.
+- Preserve the sort and search state when the program calls a comparison
+  function. Restore the stack after each sort.
+- Require BWK awk and Doom builds in Linux CI and in release tests.
+  Check both binaries in the extracted archives. The Doom test ends at
+  the WAD loader.
+- The FreeDOS MicroPython build passed all 164 port tests. The new
+  image uses 6,080 more bytes than the 0.3.1 build.
+- All 1,005 programs in the [uc80 test inventory](docs/optimizer_testing.md)
+  passed. Remove the 192 resolved failures from the list. Keep the
+  original inputs, reference outputs and instruction limit.
+
 ## 0.3.1 — 2026-12-19
 
 - Require upeep386 0.2.2 or later. This version preserves return values

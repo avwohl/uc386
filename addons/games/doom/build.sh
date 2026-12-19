@@ -1,7 +1,5 @@
 #!/bin/sh
-# Build DOOM via uc386. Today this is best-effort: it expects a lot
-# of compile errors. Each error is a ticket against uc_core / uc386 /
-# libc until enough features land.
+# Build the DOS startup test from the upstream C sources.
 set -eu
 
 cd "$(dirname "$0")"

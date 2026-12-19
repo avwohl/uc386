@@ -7,6 +7,18 @@
 #ifndef _STDINT_H
 #define _STDINT_H
 
+/* Integer constants after promotion on the flat 32-bit target. */
+#define INT8_C(x) x
+#define UINT8_C(x) x
+#define INT16_C(x) x
+#define UINT16_C(x) x
+#define INT32_C(x) x
+#define UINT32_C(x) x ## U
+#define INT64_C(x) x ## LL
+#define UINT64_C(x) x ## ULL
+#define INTMAX_C(x) INT64_C(x)
+#define UINTMAX_C(x) UINT64_C(x)
+
 /* Exact-width integer types */
 typedef signed char int8_t;
 typedef unsigned char uint8_t;

@@ -1,14 +1,8 @@
-/* stdio.h - Standard I/O for uc80/CP-M */
+/* Standard input and output for DOS. */
 #ifndef _STDIO_H
 #define _STDIO_H
 
-/* gcc / clang make <stdint.h>'s fixed-width types and <stdbool.h>'s
- * `bool` / `true` / `false` macros transitively visible via <stdio.h>
- * on most platforms. Period code (and corpora like MicroPython's
- * re1.5) relies on this. Pull both headers in for parity.
- */
 #include <stdint.h>
-#include <stdbool.h>
 
 /* Size type — track pointer width (matches stddef.h).  Under --int=32
  * --ptr=16 this stays a 16-bit unsigned short so libc's fread/fwrite
@@ -37,18 +31,7 @@ typedef int __intptr_t;
 /* EOF indicator */
 #define EOF (-1)
 
-/* File type - opaque structure for CP/M
- * Actual structure defined in libc.mac:
- *   0: fd (1) - slot number (0-2 = stdin/out/err, 3+ = files)
- *   1: flags (1) - bit0=open, bit1=EOF, bit2=error, bit3=write, bit4=read
- *   2: unget (1) - ungetc char (0xFF = none)
- *   3: bufpos (1) - current buffer position
- *   4: bufcnt (1) - valid bytes in buffer
- *   5: (reserved)
- *   6-41: FCB (36 bytes) - CP/M File Control Block
- *   42-169: buffer (128 bytes) - I/O buffer
- * Total: 170 bytes per FILE
- */
+/* A stream uses a DOS file handle or a standard stream identifier. */
 typedef struct _FILE FILE;
 
 /* Standard streams */
@@ -139,12 +122,14 @@ int setvbuf(FILE *stream, char *buf, int mode, size_t size);
 /* Error reporting */
 void perror(const char *s);
 
-/* Variadic printf family (requires stdarg.h) */
-int vprintf(const char *format, ...);
-int vfprintf(FILE *stream, const char *format, ...);
-int vsprintf(char *str, const char *format, ...);
-
-/* Variadic scanf family (requires stdarg.h) */
+/* Formatted input and output with a variable argument list. */
+#include <stdarg.h>
+int vprintf(const char *format, va_list args);
+int vfprintf(FILE *stream, const char *format, va_list args);
+int vsprintf(char *str, const char *format, va_list args);
+int vscanf(const char *format, va_list args);
+int vfscanf(FILE *file, const char *format, va_list args);
+int vsscanf(const char *str, const char *format, va_list args);
 int scanf(const char *format, ...);
 int fscanf(FILE *stream, const char *format, ...);
 int sscanf(const char *str, const char *format, ...);

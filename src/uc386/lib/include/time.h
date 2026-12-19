@@ -1,4 +1,4 @@
-/* time.h - Time types and functions for uc80 */
+/* Time types and functions for DOS. */
 #ifndef _TIME_H
 #define _TIME_H
 
@@ -19,7 +19,7 @@ typedef unsigned short size_t;
 #define NULL ((void *)0)
 #endif
 
-/* Clock ticks per second (CP/M doesn't have real clock) */
+/* Clock ticks per second. */
 #define CLOCKS_PER_SEC 100
 
 /* Time types */
@@ -48,7 +48,7 @@ struct timespec {
 /* Time base values for timespec_get */
 #define TIME_UTC 1
 
-/* Time functions (stubs - return dummy values on CP/M) */
+/* DOS supplies the local date and time without a time zone. */
 time_t time(time_t *tloc);
 clock_t clock(void);
 double difftime(time_t time1, time_t time0);
