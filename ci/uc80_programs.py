@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -121,7 +122,17 @@ def test_call_inputs(program, tmp_path):
 @pytest.mark.parametrize("case", CONSOLE, ids=lambda c: next(iter(c[2])).split(",")[0])
 def test_console(case, tmp_path):
     files, sources, inputs = case
-    expected = check_local_values.prepare(tmp_path, files, sources, inputs)
+    # The host builds in C99 mode. glibc needs POSIX.1-2008 for strdup.
+    # Remove the feature macro after uc80 prepares the DOS sources.
+    posix = "#define _POSIX_C_SOURCE 200809L\n"
+    host_files = {path: posix + files[path] for path in sources if "strdup(" in files[path]}
+    try:
+        expected = check_local_values.prepare(tmp_path, files | host_files, sources, inputs)
+    except subprocess.CalledProcessError as exc:
+        pytest.fail(f"{exc}\n{exc.stderr}")
+    for path in host_files:
+        source = tmp_path / path
+        source.write_text(source.read_text().removeprefix(posix))
     check_inputs(tmp_path, [tmp_path / path for path in sources], inputs, expected)
 
 
