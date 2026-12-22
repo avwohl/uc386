@@ -141,18 +141,15 @@ Also present: `puts`, `putchar`, `printf`, `snprintf`, `fprintf`,
 
 Two parallel tracks:
 
-1. **Add missing libc** — incrementally extend `lib/i386_dos_libc.asm`
-   with shims for the most-needed functions, keeping the uc386 suite
-   (490 passed, 1 skipped) green, and no regression against the
-   c-testsuite / gcc-c-torture corpora (see `../../README.md` for the
-   current rates and `../../CLAUDE.md` for how to run them)
-   green at every step. Items 1-6 of the original priority list are
-   done; what's left, in order:
-   1. `strtok` / `strspn` / `strcspn` / `strpbrk` — small, and a
-      surprising amount of upstream string code wants them
+1. **Add missing libc functions.** Extend `lib/i386_dos_libc.asm` as needed.
+   Run the [project tests](../../AGENTS.md#verification) after each change.
+   Check the [conformance suites](../../AGENTS.md#other-conformance-suites) for regressions.
+   See the [README](../../README.md) for the recorded results.
+   Items 1–6 of the original list are complete. The remaining priorities follow.
+   1. `strspn`, `strcspn` and `strpbrk` for string operations
    2. `getopt` (rolled in C, ~50 lines)
    3. `vsnprintf` (refactor `snprintf`'s core to take a `va_list`)
-   4. `time` / `gettimeofday` (INT 21h AH=2Ah/2Ch)
+   4. `gettimeofday` (INT 21h AH=2Ah/2Ch)
    5. `setenv` / `putenv` — needs a writable copy of the env block
    6. `regex.h` — biggest item. Either port `regcomp`/`regexec`
       from glibc (~3000 lines) or use `re_search` / Spencer's regex.

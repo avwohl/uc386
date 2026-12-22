@@ -13,7 +13,7 @@
 > entries describe limitations that were later fixed (designated
 > initializers, VLAs, `offsetof` designators, wide literals, 64-bit
 > shifts). For current state use:
-> - `../CLAUDE.md` — the codegen contract
+> - [The 386 code generator](codegen.md) — the codegen contract
 > - `../STANDARD_C_BACKLOG.md` — what genuinely remains
 > - `../README.md` — measured suite results
 >

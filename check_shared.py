@@ -6,6 +6,7 @@ from concurrent.futures import ProcessPoolExecutor
 import csv
 import hashlib
 from pathlib import Path
+from statistics import geometric_mean
 import sys
 from tempfile import TemporaryDirectory
 
@@ -64,6 +65,18 @@ def measure(job):
     return rows
 
 
+def report(scores, controls):
+    """Compare each control with the default. Include ties in the mean."""
+    print(f"{len(scores)} scored programs. Positive percentages indicate a reduction.")
+    for control in controls:
+        for index, metric in enumerate(("bytes", "instructions")):
+            ratios = [pair[control][index] / pair["default"][index] for pair in scores.values()]
+            wins = sum(r < 1 for r in ratios)
+            losses = sum(r > 1 for r in ratios)
+            saved = 100 * (1 - geometric_mean(ratios))
+            print(f"{control} {metric} wins={wins} losses={losses} reduction={saved:.4f}%")
+
+
 def run():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("uc80", type=Path)
@@ -72,17 +85,25 @@ def run():
     ap.add_argument("--controls", nargs="+", choices=sorted(set(main.CONTROLS) | {"full-printf"}),
                     default=sorted(main.CONTROLS))
     args = ap.parse_args()
-    jobs = [(p.name, p.source, p.stdin, p.expected, args.controls)
-            for p in load_programs(args.uc80)]
+    if args.j < 1 or len(set(args.controls)) != len(args.controls):
+        ap.error("Use a positive worker count and specify each control once.")
+    programs = load_programs(args.uc80)
+    jobs = [(p.name, p.source, p.stdin, p.expected, args.controls) for p in programs]
     failures = 0
+    scores = {}
     with args.o.open("w", newline="") as stream, ProcessPoolExecutor(args.j) as pool:
         writer = csv.writer(stream)
         writer.writerow(FIELDS)
-        for rows in pool.map(measure, jobs):
+        for program, rows in zip(programs, pool.map(measure, jobs), strict=True):
             writer.writerows(rows)
-            failures += any(row[2] != "pass" for row in rows)
+            if any(row[2] != "pass" for row in rows):
+                failures += 1
+            elif program.scored:
+                scores[program.name] = {row[1]: row[3:5] for row in rows}
             stream.flush()
     print(f"{len(jobs)} programs, {failures} with errors or output differences")
+    if not failures:
+        report(scores, args.controls)
     return int(bool(failures))
 
 

@@ -388,8 +388,8 @@ def finish_assembly(code, *, no_asm_dce=False, no_embed_runtime=False, no_peepho
         # Re-run peephole over the combined asm so libc functions
         # benefit from the same optimization passes user code does.
         if not no_peephole:
-            from upeep386 import optimize as peephole_optimize
-            code = peephole_optimize(code)
+            from ._peephole import DosPeepholeOptimizer
+            code = DosPeepholeOptimizer().optimize(code)
         # Re-run asm DCE to catch cascades: libc functions whose
         # only callers were dropped by the user-side DCE, or that
         # peephole exposed as unreachable.

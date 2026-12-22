@@ -1,24 +1,19 @@
 # Status and highlights
 
-**Status: working and released — `pip install uc386` (0.2.1 on
-[PyPI](https://pypi.org/project/uc386/)).** Measured
-against two reference suites under our DOS emulator (compile →
-assemble → run → diff): **215 / 220**
+See [PyPI](https://pypi.org/project/uc386/) for the latest release.
+The [uc80 program tests](optimizer_testing.md) use the current 386 compiler.
+
+An earlier run in the DOS emulator passed **215 / 220**
 [c-testsuite](https://github.com/c-testsuite/c-testsuite) and, with
 the `--kr` pre-pass (see below), **1397 / 1514**
 [gcc-c-torture](https://github.com/llvm/llvm-test-suite) executable
-tests passing. The frontend defaults to **strict C23**; the
-gcc-c-torture corpus is pre-ANSI and GNU-heavy, so it is run with
-`--kr` enabled. The remaining ~117 are GCC extensions and scoped
-features rather than standard-C miscompiles: nested functions and
-`__label__` (which need a static-chain ABI / closure conversion),
-`__attribute__((aligned(N)))` in struct layout, extended inline
-`__asm__` with operand constraints, `_Complex` struct members,
-`-finstrument-functions`, and a few large-frame / file-I/O edges —
-tracked, not claimed as passing. C99 VLAs and variably-modified
-types, designated initializers, and `offsetof` designators all
-landed during the campaign, and the standard-C codegen-corner
-miscompiles have been driven out (see [`STANDARD_C_BACKLOG.md`](../STANDARD_C_BACKLOG.md)).
+tests. The frontend defaults to **strict C23**.
+The gcc-c-torture suite uses pre-ANSI code and GNU extensions.
+The runner uses `--kr` for these tests.
+The 117 failures in the gcc-c-torture run included nested functions,
+`__label__`, structure alignment attributes and extended inline assembly.
+Other failures involved `_Complex` members, `-finstrument-functions`,
+large stack frames and file I/O. See [the backlog](../STANDARD_C_BACKLOG.md).
 
 **K&R / implicit-int compatibility (`--kr`).** Pre-ANSI sources —
 implicit-`int` returns (`main() { … }`) and K&R old-style parameter

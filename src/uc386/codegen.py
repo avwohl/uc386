@@ -1188,8 +1188,8 @@ class CodeGenerator:
             lines += bss_lines
         asm = "\n".join(lines) + "\n"
         if self.peephole_enabled:
-            from upeep386 import PeepholeOptimizer
-            opt = PeepholeOptimizer()
+            from ._peephole import DosPeepholeOptimizer
+            opt = DosPeepholeOptimizer()
             asm = opt.optimize(asm)
             self.peephole_stats = opt.stats
         return asm

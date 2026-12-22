@@ -31,6 +31,44 @@ def execute(tmp_path):
     return run
 
 
+@pytest.mark.parametrize("flags", [(), ("--no-ast-optimize",)])
+def test_attribute_text_in_literals(execute, flags):
+    execute(r"""
+        #include <stdio.h>
+        [[maybe_unused]] static const char *json = "[[]]";
+        int main(void) {
+            puts(json);
+            puts("__attribute__((packed)) __far __interrupt");
+            puts("\"[[deprecated]]\"");
+            return 0;
+        }
+    """, flags=flags, expected='[[]]\n__attribute__((packed)) __far __interrupt\n"[[deprecated]]"\n')
+
+
+@pytest.mark.parametrize("value", [-1, 0, 42])
+def test_repeated_stores_through_pointer(execute, value):
+    execute(f"""
+        struct row {{ int tag, a, b, c, d; }};
+        struct row rows[2] = {{{{1,2,3,4,5}}, {{6,7,8,9,10}}}};
+        void fill(void) {{
+            struct row *p;
+            for (p = rows; p <= &rows[1]; ++p) {{
+                p->a = {value};
+                p->b = {value};
+                p->c = {value};
+                p->d = {value};
+            }}
+        }}
+        int main(void) {{
+            fill();
+            for (int i = 0; i < 2; ++i)
+                if (rows[i].a != {value} || rows[i].b != {value} ||
+                    rows[i].c != {value} || rows[i].d != {value}) return 1;
+            return rows[0].tag != 1 || rows[1].tag != 6;
+        }}
+    """)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("flags", [(), ("--no-ast-optimize", "--no-peephole")])
 def test_file_typedefs(execute, reverse, flags):
@@ -91,6 +129,21 @@ def test_mixed_numeric_types(execute, flags):
             if ((long long)pow(1000, 2) != 1000000) return 5;
             if (pow(-3, 3) != -27 || pow(2, -4) != 0.0625 || pow(0, 0) != 1) return 6;
             return 0;
+        }
+    """, flags=flags)
+
+
+@pytest.mark.parametrize("flags", [(), ("--no-peephole",)])
+def test_zero_to_fractional_power(execute, flags):
+    execute("""
+        #include <math.h>
+        int main(void) {
+            volatile double zero = 0.0;
+            for (int i = 0; i < 12; ++i) {
+                if (pow(zero, 0.9) != 0 || pow(-zero, 0.5) != 0) return 1;
+                if (!(pow(zero, -0.5) > 1e300)) return 2;
+            }
+            return pow(4, 0.5) != 2 || pow(zero, 0) != 1;
         }
     """, flags=flags)
 

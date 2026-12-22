@@ -3432,10 +3432,28 @@ _pow:
         jmp     .power
 .done:
         fstp    st0
+.return:
         mov     esp, ebp
         pop     ebp
         ret
 .fractional:
+        ; Handle either sign of zero before log2(0) produces an infinity.
+        mov     eax, [ebp + 12]
+        shl     eax, 1
+        or      eax, [ebp + 8]
+        jnz     .log_power
+        fld     qword [ebp + 16]
+        ftst
+        fnstsw  ax
+        sahf
+        jp      .return               ; propagate a NaN exponent
+        fstp    st0
+        fldz
+        ja      .return               ; positive exponent
+        fld1
+        fdivrp  st1, st0              ; negative exponent gives +infinity
+        jmp     .return
+.log_power:
         ; Compute the integer and fractional parts of y * log2(x).
         fld     qword [ebp + 16]      ; y
         fld     qword [ebp + 8]       ; x
@@ -3450,10 +3468,7 @@ _pow:
         faddp   st1, st0              ; st0 = 2^frac
         fscale                        ; st0 *= 2^st1 (integer scale)
         fxch    st1
-        fstp    st0                   ; pop the integer part
-        mov     esp, ebp
-        pop     ebp
-        ret
+        jmp     .done                 ; pop the integer part
 
 ; ---- signal / raise -------------------------------------------------------
 ; signal(int signum, void (*handler)(int)) → previous handler.
@@ -4027,7 +4042,7 @@ _STRERROR_MAX    equ 35
 ; __set_errno_dos(dos_code) -> void. Translate an INT 21h error code
 ; into errno. Takes its argument on the stack, not in a register: the
 ; peephole deletes `mov eax, [ebp+8]` before a `call` and runs over the
-; bundled libc (see CLAUDE.md).
+; bundled libc (see docs/codegen.md).
 __set_errno_dos:
         push    ebp
         mov     ebp, esp

@@ -41,7 +41,8 @@ you `.c` → `.asm`. Add `pip install unicorn` to run the output under
 	pip install pytest unicorn upyle -e .
 	pytest tests/
 
-A clean run prints `490 passed, 1 skipped`.
+For the [full test procedure](../AGENTS.md#verification), install Bison and a host C compiler.
+The [uc80 program tests](optimizer_testing.md) also need a uc80 checkout.
 
 ## Required tools
 
@@ -52,13 +53,9 @@ A clean run prints `490 passed, 1 skipped`.
 
 Notes:
 
-- **Python 3.12 is the recommended target; 3.11 is the floor.** 3.11
-  through 3.13 are tested in CI. The floor is set by a transitive
-  dependency rather than by uc386's own code: uc_core requires uplox,
-  and uplox declares `requires-python >=3.11`, so on 3.10
-  `pip install uc386` fails with `ResolutionImpossible` ("no matching
-  distributions available ... uplox"). Apple's system Python 3.9 is
-  far too old — install 3.12 from Homebrew on macOS.
+- Use Python 3.11 or later. The uplox package requires Python 3.11.
+  CI tests Python 3.11 and the latest Python 3 release.
+  On macOS, use `brew install python`.
 - **The sibling packages are all on PyPI** and resolve automatically:
   `uc_core` (frontend), `uplox` (its parser generator), and
   `upeep386` (peephole optimizer, asm DCE, libc splitter) are
@@ -70,17 +67,17 @@ Notes:
 - ⚠️ **The repo is `pyle`; the package is `upyle`.** `pip install
   upyle`, never `pip install pyle` — the bare name on PyPI belongs
   to an unrelated project.
-- To **co-develop** a sibling, clone it next to uc386 and install
-  that one editable (`pip install -e ../uc_core`); the rest can stay
-  on PyPI. See `CLAUDE.md` for that layout.
+- To work on a dependency, clone the repository next to uc386.
+  Install the local package with an editable install such as `pip install -e ../uc_core`.
+  See [the development environment](../AGENTS.md#development-environment) for the checkout paths.
 
 ## Building `.exe` files
 
 The DOS-extender pipeline needs the source checkout (it lives in
 `addons/harness/`, not in the wheel), `nasm`, and `upyle`:
 
-	pip install upyle
-	python -m addons.harness.exe addons/gnu/true/main.c -o true.exe
+	python3 -m pip install upyle
+	python3 -m addons.harness.exe addons/gnu/true/main.c -o true.exe
 
 It defaults to the **DOS/32A** extender and needs no Open Watcom —
 `upyle` does the linking and ships a pre-bound stub. Open Watcom's
@@ -94,29 +91,25 @@ additional tools.
 
 	tool	for	apt	brew	dnf
 	bison	awk-bwk parser generator	bison	bison	bison
-	flex	awk-bwk lexer generator	flex	flex	flex
 	make	upstream Makefiles	build-essential	(part of Xcode CLT)	make
 	cc	bootstrap host gcc/clang	build-essential	(part of Xcode CLT)	gcc
 	curl	fetch.sh scripts	curl	curl	curl
 	unzip	some upstream archives	unzip	unzip	unzip
 
 	# Linux: one-shot
-	sudo apt-get install -y bison flex build-essential curl unzip
+	sudo apt-get install -y bison build-essential curl unzip
 
 	# macOS: install the Xcode Command Line Tools once
 	xcode-select --install
-	brew install bison flex curl
+	brew install bison curl
 
 	# Fedora / RHEL
-	sudo dnf install -y bison flex make gcc curl unzip
+	sudo dnf install -y bison make gcc curl unzip
 
-**Bison version note.** awk-bwk's `awkgram.y` exercises a typedef-
-chain pattern that uc386 currently misparses when bison 3.x emits
-the parser table; bison 2.3 (Homebrew on the dev workstation,
-historical macOS default) avoids it. The release CI ships the
-FOSS tarball without awk-bwk if the build trips this. Use bison
-2.x if you want a guaranteed awk build; otherwise the in-tree
-GNU utilities still build fine.
+Use the Bison package for your platform. BWK awk passed the
+[port tests](optimizer_testing.md#test-the-ports) with Bison 2.3 and 3.8.2.
+The build uses the lexer in `lex.c`. The Linux integration job and the
+release job require both BWK awk and Doom.
 
 ## Optional: size-comparison column (`addons/results.md`)
 
@@ -184,17 +177,19 @@ bridge the Linux ABI.)
 
 ## Verifying the install
 
-	. .venv/bin/activate
-	pytest tests/ -q              # 490 passed, 1 skipped
-	python -m uc386.main examples/hello.c -o /tmp/hello.asm
-	nasm -f bin /tmp/hello.asm -o /tmp/hello.bin
-	python -c "from pathlib import Path; from uc386.dos_emu import run; print(run(Path('/tmp/hello.bin')).stdout)"
+```sh
+. .venv/bin/activate
+python3 -m pytest tests/ -q -rs
+python3 -m uc386.main examples/hello.c -o /tmp/hello.asm
+nasm -f bin /tmp/hello.asm -o /tmp/hello.bin
+python3 -c "from pathlib import Path; from uc386.dos_emu import run; print(run(Path('/tmp/hello.bin')).stdout)"
+```
 
-That last line prints `Hello, DOS!`. If `pytest` reports
-`490 passed, 1 skipped`, the core install is healthy. The optional
-tools only matter if you plan to build addons or run the comparison
-report.
+Check the test results and the reasons for any skips.
+The last command prints `Hello, DOS!`.
+For the optional MicroPython test, set `FREEDOS_MP_BIN` to the path of
+`micropython.bin`.
 
-The peephole / asm-DCE / libc-split tests now live in the sibling
-package: `pytest ../upeep386/tests` prints `897 passed` against a
-checkout of [upeep386](https://github.com/avwohl/upeep386).
+To test the assembly optimizer, install
+[upeep386](https://github.com/avwohl/upeep386) from the local checkout.
+Run `python3 -m pytest ../upeep386/tests`.

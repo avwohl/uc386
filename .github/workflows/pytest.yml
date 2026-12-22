@@ -26,9 +26,9 @@ jobs:
         # imports tomllib, which is stdlib only from 3.11.
         python-version: ['3.11', '3.x']
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install nasm
@@ -47,29 +47,13 @@ jobs:
         nasm -v
       shell: bash
     - name: Install dependencies
-      # The siblings are installed from git@main rather than PyPI on
-      # purpose: this job is also the integration test that uc386 still
-      # works against the TIP of uc_core/upeep386/upyle, so a breaking
-      # change over there shows up here instead of in a user's install.
-      #
-      # The flip side is that pip is handed exact versions and never
-      # resolves the bounds in pyproject.toml, so a wrong bound cannot
-      # fail THIS job — that is how 0.1.3 shipped an unbounded
-      # `uc_core>=0.3.6` with CI green. The complementary check lives in
-      # `.github/workflows/pypi-bounds.yml`, which installs with no git
-      # pins at all. Keep both: this one catches sibling TIP breaking
-      # us, that one catches our declared bounds being wrong.
-      # They must land before `pip install -e .`, which would otherwise
-      # resolve `upeep386>=0.2.0` from PyPI.
-      # `upyle` is the OMF→MZ+LE linker (repo is still named pyle). It
-      # is NOT a pyproject dep -- only addons/harness/exe.py imports it
-      # -- so pip never pulls it on its own, but addons/ needs it. Note
-      # the name: `pyle` on PyPI is an unrelated third-party project.
-      # `unicorn`: required by `uc386.dos_emu` so the addon harness +
-      # parametrized GNU addon tests can run the assembled binaries.
+      # Test the current source of each sibling project. The pypi-bounds
+      # workflow tests the published packages and the version requirements.
+      # Only the addon tools use the upyle linker from the pyle repository.
       run: |
         python -m pip install --upgrade pip
         pip install pytest pytest-cov unicorn
+        pip install "uplox @ git+https://github.com/avwohl/uplox@main"
         pip install "uc_core @ git+https://github.com/avwohl/uc_core@main"
         pip install "upeep386 @ git+https://github.com/avwohl/upeep386@main"
         pip install "upyle @ git+https://github.com/avwohl/pyle@main"
@@ -102,19 +86,28 @@ jobs:
       - name: Install uc386 and the DOS emulator
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm
+          sudo apt-get install -y nasm gcc
           python -m pip install --upgrade pip
           python -m pip install pytest unicorn \
+            "uplox @ git+https://github.com/avwohl/uplox@main" \
             "uc_core @ git+https://github.com/avwohl/uc_core@main" \
             "upeep386 @ git+https://github.com/avwohl/upeep386@main" -e .
-      - name: Cache source archives and loop inputs
+      - name: Cache verified uc80 test sources
         uses: actions/cache@v6
         with:
           path: |
             .uc80/bench/_work/early/*.tar.gz
             .uc80/bench/_work/early/expanded/archives
             .uc80/bench/_work/early/sources/loop-ir
-          key: uc80-sources-${{ hashFiles('.uc80/bench/early_unix/ports.py', '.uc80/bench/modern/__init__.py', '.uc80/bench/expansion/__init__.py', '.uc80/bench/check_loop_ir.py') }}
+            .uc80/bench/_work/early/sources/modbus
+            .uc80/bench/_work/early/sources/call-eval
+            .uc80/bench/_cache/coremark
+            .uc80/bench/_cache/embench
+            .uc80/bench/_cache/zx0
+            .uc80/bench/_cache/*-curses
+            .uc80/bench/_cache/stdio-*
+            .uc80/bench/_cache/z88dk/*/examples/console
+          key: uc80-sources-${{ hashFiles('.uc80/bench/early_unix/ports.py', '.uc80/bench/modern/__init__.py', '.uc80/bench/expansion/__init__.py', '.uc80/bench/check_*.py', '.uc80/bench/programs*.toml', '.uc80/bench/programs.d/*.toml') }}
       - name: Compile and run the full inventory
         env:
           UC80_CHECKOUT: .uc80

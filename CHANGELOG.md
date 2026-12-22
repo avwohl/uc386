@@ -3,6 +3,18 @@
 Notable changes to uc386. Releases before 0.2.5 are described on the
 [GitHub releases page](https://github.com/avwohl/uc386/releases).
 
+## 0.4.1 — 2026-12-22
+
+- Require uc_core 0.6.1 or later. Keep attribute names, brackets and DOS
+  qualifiers inside C string literals.
+- Preserve EAX when repeated stores use EAX as a base or index.
+  The previous optimizer could overwrite the address in `mille`.
+- Correct `pow` for a zero base and a fractional exponent. The error
+  changed the result of `empire-trefonas`.
+- Extend the [uc80 program tests](docs/optimizer_testing.md) to cover
+  more loops, function calls, console programs and scripted applications.
+  Report image size and instruction counts for the 386 separately.
+
 ## 0.4.0 — 2026-12-19
 
 - Keep typedef names separate when the compiler combines C files.

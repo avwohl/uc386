@@ -10,6 +10,9 @@ Extracted from uc386/tests/test_peephole.py when peephole.py was
 moved to the upeep386 package (2026-05-23).
 """
 
+import pytest
+
+from uc386._peephole import DosPeepholeOptimizer
 from uc386.codegen import CodeGenerator
 from uc_core.frontend import parse
 
@@ -86,3 +89,16 @@ def test_indirect_call_collapse_codegen_integration():
     asm = cg.generate(tu)
     assert "call    dword [ebp + 8]" in asm
     assert "mov     eax, [ebp + 8]\n        call    eax" not in asm
+
+
+@pytest.mark.parametrize("value", [0, 43])
+@pytest.mark.parametrize("base", ["eax", "ebp + eax*4", "ebp"])
+def test_share_value_only_when_eax_is_free(base, value):
+    stores = "".join(f"        mov     dword [{base} - {n}], {value}\n"
+                     for n in (4, 8, 12, 16))
+    asm = "_fill:\n" + stores + "        mov     eax, 7\n        ret\n"
+    result = DosPeepholeOptimizer().optimize(asm)
+    if "eax" in base:
+        assert stores in result
+    else:
+        assert result.count("], eax") == 4

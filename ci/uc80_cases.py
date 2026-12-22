@@ -1,5 +1,6 @@
 """Read all verified test programs from a uc80 checkout."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
@@ -12,6 +13,7 @@ class Program:
     source: str
     stdin: str
     expected: str
+    scored: bool = False
 
     def fingerprint(self):
         """Bind a known failure to this source, runtime input and reference output."""
@@ -28,19 +30,34 @@ def verify_inventory(programs, expected, minimum=1001):
                          f"Check {sorted(names.symmetric_difference(expected))}.")
 
 
-def load_programs(checkout: Path):
+@contextmanager
+def bench_path(checkout: Path):
     bench = checkout.resolve() / "bench"
     if not (bench / "corpus.py").is_file():
         raise FileNotFoundError(f"Set UC80_CHECKOUT to the uc80 directory. Cannot find {bench}/corpus.py.")
     sys.path.insert(0, str(bench))
     try:
+        yield
+    finally:
+        sys.path.remove(str(bench))
+
+
+def load_programs(checkout: Path):
+    with bench_path(checkout):
+        import check_call_eval
+        import check_literal_output
+        import check_loop_eval
         import check_loop_ir
         import corpus
         import early
+        import retention_report
 
-        programs = [Program(case.name, source, case.stdin, expected)
+        # Keep the uc80 comparison group stable. The V7 exp case and all
+        # additional checks still have to pass on the 386.
+        programs = [Program(case.name, source, case.stdin, expected, scored=case.name != "exp")
                     for case, source, expected in corpus.verified()]
-        verify_inventory(programs, corpus.references())
+        references = corpus.references()
+        verify_inventory(programs, references)
         loops = []
         for name, source in check_loop_ir.applications():
             digest, expected = check_loop_ir.REFERENCES[name]
@@ -48,8 +65,36 @@ def load_programs(checkout: Path):
                 raise ValueError(f"Source mismatch for {name}")
             loops.append(Program("ir-" + name, source, "", expected))
         verify_inventory(loops, {"ir-" + name for name in check_loop_ir.REFERENCES}, minimum=4)
-        if {p.name for p in programs} & {p.name for p in loops}:
-            raise ValueError("A loop test has the same name as a corpus program.")
-        return loops + programs
-    finally:
-        sys.path.remove(str(bench))
+
+        variants = [Program("ir-" + name, source, "", "ecfe\n")
+                    for name, source in check_loop_ir.variants()]
+        required = {"original", "unequal", "reverse", "increment", "descending",
+                    "while", "explicit", "temporary", "conditional"}
+        by_name = {p.name: p for p in variants}
+        if not {"ir-" + name for name in required} <= by_name.keys():
+            raise ValueError("Missing ModbusMaster loop variant.")
+        if early.digest(by_name["ir-original"].source) != retention_report.MODBUS_SOURCE:
+            raise ValueError("Review the ModbusMaster source and loop variants.")
+
+        case, fixed, volatile, want = check_loop_eval.inputs()
+        if Program(case.name, fixed, case.stdin, want, scored=True) not in programs:
+            raise ValueError("The fixed loop test differs from the corpus.")
+        loops.append(Program(case.name + "-volatile", volatile, "", want))
+
+        calls = [Program(case.name, source, stdin, expected)
+                 for case, source, expected, stdin in check_call_eval.inputs()]
+        call_names = set()
+        fresh = {spec[0] for spec in check_call_eval.FRESH}
+        for spec, _, name, _, _ in check_call_eval.EXAMPLES + check_call_eval.FRESH:
+            kinds = ["fixed", "changed", "volatile"]
+            if spec in fresh:
+                kinds.extend(["stdin-a", "stdin-b"])
+            call_names.update(f"verify-{name}-{kind}" for kind in kinds)
+        verify_inventory(calls, call_names, minimum=38)
+
+        outputs = [Program(case.name, source, "", expected)
+                   for case, source, expected in check_literal_output.examples()]
+        verify_inventory(outputs, {"ct-" + key for key in check_literal_output.INPUTS}, minimum=4)
+        extra = loops + variants + calls + outputs
+        verify_inventory(extra + programs, references.keys() | {p.name for p in extra})
+        return extra + programs

@@ -1,12 +1,12 @@
 # Compiler tests with the uc80 programs
 
 The [Tests workflow](../.github/workflows/pytest.yml) runs the full inventory
-on pushes and pull requests to `main`. One Linux job runs it once per change.
+in one Linux job on pushes and pull requests to `main`.
 The usual Python and operating system matrix also runs the unit and addon tests.
 
 ## Run the program tests
 
-1. Install NASM. Use the Python environment for uc386.
+1. Install NASM and a C compiler with a `cc` command. Use the uc386 Python environment.
 2. Check out [uc80](https://github.com/avwohl/uc80) next to uc386.
    Set `UC80_CHECKOUT` if you use a different directory.
 3. Run these commands from the uc386 directory.
@@ -16,26 +16,50 @@ python3 -m pip install pytest unicorn -e .
 python3 -m pytest ci/test_checks.py ci/uc80_programs.py -q -rx --tb=short --junitxml=uc80-results.xml
 ```
 
-The first run downloads source archives and four loop examples.
-The uc80 scripts verify the downloads and cache them under `bench/_work`.
-The compiler receives only the source files. The DOS emulator supplies
-the standard input at run time.
-The tests use the normal uc386 command line, NASM and Unicorn.
+The first run downloads source archives and individual source files.
+The uc80 scripts verify the downloads. The scripts store files in
+`bench/_work` and `bench/_cache` in the uc80 checkout.
+The tests use the uc386 driver, NASM and the DOS emulator in Unicorn.
+The DOS compiler receives no runtime input.
 
-[The loader](../ci/uc80_cases.py) reads every entry from `corpus.verified()`.
-It checks the names against the reference inventory. It also checks the
-extra loop examples. The current inventory has 139 early Unix programs,
-362 other programs, 500 additional programs and four loop examples.
-It includes `exp`, which uc80 excludes from the speed and size comparisons.
-New entries in the uc80 inventory join the next run automatically.
+[The loader](../ci/uc80_cases.py) checks each program name against the
+uc80 inventory. The 1,057 cases for the paired comparison include the
+following groups.
+
+- 139 early Unix programs and 862 other programs from `corpus.verified()`.
+  V7 `exp` must pass. The other 1,000 programs determine the scores.
+- Four loop applications, nine forms of the ModbusMaster loop and one
+  loop with volatile input.
+- 38 direct calls with fixed, changed, volatile or runtime inputs.
+- Four unmodified programs and their reference outputs from c-testsuite.
+
+Run [the application tests](../ci/uc80_programs.py) in the same job.
+
+- Change one fixed input in each of 38 programs. Build a version
+  with runtime input. Run the same binary with inputs A and B.
+  Compare all 114 results with native C results. Repeat with `--test-pass call-eval`.
+- Run 18 console applications with 39 inputs. Some applications combine
+  several C source files.
+- Check byte extraction in SQLite, sdefl and utf8.h. Run each binary
+  with three input bytes and compare the output with native C.
+- Run 49 entries from the uc80 manifest with the original check options
+  and reference outputs. Include the startup test, five local tier 1
+  programs, 18 tier 2 benchmarks and 25 tier 3 scripts.
+  Omit size-only entries, timing variants and external tier 1 suites.
+  Some external suites assume 16-bit integers or use long Z80 timing runs.
 
 ## Read the results
 
 Each program must exit with status 0 and produce the reference output.
-The comparison converts DOS line endings to LF. The CI artifact
-`uc386-uc80-results` contains the JUnit XML results.
+The comparison converts DOS line endings to LF. The manifest tests also
+use the uc80 rules for tabs, trailing spaces and final blank lines.
+The CI artifact `uc386-uc80-results` contains the JUnit XML results.
 
-All 1,005 programs passed with uc386 0.4.0. The
+All 1,268 input checks passed with uc80 `8314eac`. The total counts
+each input once. Several pytest tests run more than one input.
+The extra run with `call-eval` also passed all 114 checks.
+
+All 1,005 programs in the previous inventory passed with uc386 0.4.0. The
 [list of known failures](../ci/uc80_known.csv) now contains only the
 column names. The test sources, inputs and reference outputs did not
 change. The corrections apply to the compiler and DOS library.
@@ -58,8 +82,10 @@ input, reference output and failure match. For errors, the check compares the ex
 diagnostic or emulator error. For output differences, it compares the exit
 status and the SHA-256 of the complete output.
 
-The emulator stops after 50 million instructions. If the time limit
-expires first, the job always fails.
+The emulator stops after 50 million instructions for most tests.
+The scripts for `mille` and `umchess` need more instructions.
+The manifest tests allow 100 million instructions.
+A timeout after 480 seconds always fails the test.
 
 A new failure, a changed failure or a missing test fails CI. If a program
 now passes, check the result and remove its row from the CSV. Keep the
@@ -67,8 +93,8 @@ uc80 reference output unchanged.
 
 ## Measure an optional pass
 
-These controls are for compiler development. The regular job uses the
-default compiler. It does not enable the experimental passes.
+Use the following controls for compiler development. CI uses the default
+settings and repeats the 38 input checks with `call-eval`.
 
 | Control | Purpose |
 |---|---|
@@ -89,8 +115,49 @@ result it tests each selected pass on a fresh copy of the same AST.
 It can reuse a run when the assembly is identical. It reports all errors,
 including known failures, and returns a nonzero status if any program fails.
 
-Image bytes measure size. The emulator counts executed instructions.
-These counts cannot establish a speed gain in 386 clock cycles.
+The CSV contains all 1,057 cases. After a successful run, the script
+reports the 1,000 scored pairs for each pass.
+The application tests do not affect the scores.
+
+A win means fewer bytes or instructions. A loss means more.
+The geometric mean includes ties.
+A positive percentage gives the reduction from the default build.
+
+The size measurement uses the flat DOS image. The emulator counts
+executed instructions. An instruction count does not establish a speed
+gain in 386 clock cycles.
+
+## Results for the full 386 comparison
+
+We used uc80 `8314eac`, uc_core 0.6.1, uplox 3.3.2 and upeep386 0.2.2
+with the [386 address checks](../src/uc386/_peephole.py).
+All 1,057 cases gave the expected results with the default settings
+and with each of the 12 optional passes.
+
+Keep all 12 passes off by default. No pass reduced the geometric mean
+of image size by 1%. The 386 can use scaled addresses and 32-bit
+registers. Z80 register costs and cycle counts do not apply.
+
+- `call-eval` reduced both size and instruction count in 39 of 1,000
+  programs. No program lost on either measure. The reductions across
+  all 1,000 programs were 0.9808% in bytes and 1.8681% in instructions.
+- `dead-store` reduced image size in 45 programs. One image grew by
+  four bytes. The mean reduction was 0.0631%.
+- `address-reuse` reduced image size in 34 programs. Two images grew
+  by four and twelve bytes. The mean reduction was 0.0205%.
+  Six programs executed more instructions, including 17,265 more in `lc-52`.
+- `known-args` reduced image size in 20 programs and `dead-functions`
+  in 13. No images grew. The mean reductions were 0.0103% and 0.0083%.
+- `inline` and `licm` increased mean image size by 0.0033% and 0.0013%.
+  The inline pass added 152 bytes to `ex-atbash-cipher` and 60 to `tcl-demo`.
+- `empty-call`, `loop-eval`, `loop-ir`, `ptr-const` and `range-div`
+  changed neither measure on the scored programs.
+
+The extra cases show where a pass can help. With `call-eval`, 13 of
+20 examples with fixed or changed constants had smaller images.
+All ten volatile and eight runtime cases kept identical binaries.
+With `loop-ir`, 11 of 13 loop examples had smaller images and executed
+fewer instructions. The sensor and `while` examples had no change.
 
 ## Check which output routines the linker includes
 

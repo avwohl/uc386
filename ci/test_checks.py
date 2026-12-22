@@ -58,3 +58,34 @@ def test_distinguish_external_symbols(tmp_path):
     assert failure(PROGRAM, result, asm) == "external references _scanf"
     asm.write_text("extern  _scanf\nextern  _sqrtf\n")
     assert failure(PROGRAM, result, asm) == "external references _scanf _sqrtf"
+
+
+@pytest.mark.parametrize("status", ["pass", "wrong"])
+def test_pass_comparison(monkeypatch, tmp_path, capsys, status):
+    from concurrent.futures import ThreadPoolExecutor
+    import check_shared
+
+    def measure(job):
+        name = job[0]
+        result = status if name == "extra" else "pass"
+        size = 25 if name == "smaller" else 100
+        return [(name, "default", "pass", 100, 10, "", ""),
+                (name, "inline", result, size, 20, "", "")]
+
+    programs = [replace(PROGRAM, name="smaller", scored=True),
+                replace(PROGRAM, name="tie", scored=True),
+                replace(PROGRAM, name="extra")]
+    output = tmp_path / "comparison.csv"
+    monkeypatch.setattr(check_shared, "load_programs", lambda checkout: programs)
+    monkeypatch.setattr(check_shared, "measure", measure)
+    monkeypatch.setattr(check_shared, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr("sys.argv", ["check_shared.py", ".", "-o", str(output), "--controls", "inline"])
+    assert check_shared.run() == (status != "pass")
+    assert f"extra,inline,{status}" in output.read_text()
+    summary = capsys.readouterr().out
+    if status == "pass":
+        assert "2 scored programs" in summary
+        assert "inline bytes wins=1 losses=0 reduction=50.0000%" in summary
+        assert "inline instructions wins=0 losses=2 reduction=-100.0000%" in summary
+    else:
+        assert "scored programs" not in summary

@@ -9,16 +9,15 @@ that early-to-mid-1990s PC games were written in.
 Install the latest [PyPI release](https://pypi.org/project/uc386/)
 with `python3 -m pip install --upgrade uc386`.
 
-In our DOS emulator, **215 / 220**
+An earlier run in our DOS emulator passed **215 / 220**
 [c-testsuite](https://github.com/c-testsuite/c-testsuite) and, with
 `--kr`, **1397 / 1514**
 [gcc-c-torture](https://github.com/llvm/llvm-test-suite) executable
-tests pass. [docs/status.md](https://github.com/avwohl/uc386/blob/main/docs/status.md) lists the remaining
-failures.
+tests. [docs/status.md](https://github.com/avwohl/uc386/blob/main/docs/status.md) describes those results.
 
-The frontend (parsing, preprocessing, AST-level optimization) lives
-in [uc_core](https://github.com/avwohl/uc_core); this repo owns the
-driver, the x86-32 NASM emitter, and the DOS runtime bindings.
+[uc_core](https://github.com/avwohl/uc_core) supplies the C preprocessor,
+parser and AST optimizer. uc386 supplies the driver, the x86-32 NASM
+code generator and the DOS runtime.
 
 ## Features
 
@@ -75,15 +74,14 @@ pip install pytest unicorn upyle -e .
 python3 -m pytest tests/
 ```
 
-The regular CI workflow also runs the [uc80 program tests](docs/optimizer_testing.md).
-That job builds each C program with uc386 and checks its output in the DOS emulator.
+CI runs the [uc80 program tests](https://github.com/avwohl/uc386/blob/main/docs/optimizer_testing.md)
+with uc386 and checks the output in the DOS emulator.
 
-To co-develop the frontend or the optimizer, clone them as siblings
-and install those editable too — see
-[`CLAUDE.md`](https://github.com/avwohl/uc386/blob/main/CLAUDE.md) for that layout.
+For editable installs of the frontend and optimizer, see
+[the development environment](https://github.com/avwohl/uc386/blob/main/AGENTS.md#development-environment).
 
 macOS (Homebrew) and Fedora/RHEL (dnf) instructions, plus the
-optional toolchains for addon builds (bison/flex) and the
+tools for addon builds (Bison and a C compiler) and the
 DJGPP / OpenWatcom comparison columns, are documented in
 [`docs/INSTALL.md`](https://github.com/avwohl/uc386/blob/main/docs/INSTALL.md).
 
@@ -91,6 +89,7 @@ DJGPP / OpenWatcom comparison columns, are documented in
 
 - [docs/status.md](https://github.com/avwohl/uc386/blob/main/docs/status.md) - suite results, `--kr`, highlights, libc status
 - [docs/size.md](https://github.com/avwohl/uc386/blob/main/docs/size.md) - executable sizes against Open Watcom and DJGPP
+- [docs/codegen.md](https://github.com/avwohl/uc386/blob/main/docs/codegen.md) - 386 data types, calls, startup and console output
 - [docs/design.md](https://github.com/avwohl/uc386/blob/main/docs/design.md) - goal, non-goals, and what this repo contributes
 - [docs/INSTALL.md](https://github.com/avwohl/uc386/blob/main/docs/INSTALL.md) - per-platform install and optional toolchains
 - [docs/path-a-mz-le.md](https://github.com/avwohl/uc386/blob/main/docs/path-a-mz-le.md) - the MZ+LE `.exe` build path
