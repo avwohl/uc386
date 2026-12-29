@@ -1392,7 +1392,7 @@ def run(
             # libc's signal.h) and dispatch the registered handler if
             # any. Without a handler, abort.
             handler = signal_handlers.get(2)
-            if handler:
+            if handler and handler != 1:  # SIG_IGN has no callable address.
                 # Call handler(signum=2). Push fake retaddr and arg.
                 esp = uc.reg_read(UC_X86_REG_ESP)
                 esp -= 4
@@ -2884,6 +2884,15 @@ def bundle_text(user_text: str, *, selective_libc: bool = True,
     else:
         for name in libc_syms & user_syms:
             libc_text = _strip_libc_function(libc_text, name)
+
+    # A runtime routine can call a callback in the program. NASM rejects
+    # an extern that follows a definition in the same assembly file.
+    if "extern" in libc_text:
+        libc_text = re.sub(
+            r"(?m)^[ \t]*extern[ \t]+_(\w+)[ \t]*(?:;[^\n]*)?$",
+            lambda m: "" if m[1] in user_syms else m[0],
+            libc_text,
+        )
 
     user_lines = user_text.splitlines()
     out_lines: list[str] = []

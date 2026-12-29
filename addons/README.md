@@ -1,126 +1,70 @@
-# uc386 addons
+# uc386 add-ons
 
-Optional packages built **on top of** uc386: GNU userland utilities,
-DPMI-era games, and DOS installers. The compiler itself lives in
-`../src/uc386/`; this directory is the "things you can build with it"
-shelf.
+These programs exercise the compiler, DOS runtime and emulator. See
+[the installation guide](../docs/INSTALL.md) for host tools and
+[the add-on report](STATUS.md) for background on the ports.
 
-**Releases**: <https://github.com/avwohl/uc386/releases> (latest tag
-v0.2.0). `addons/harness/package.py` builds the tarballs:
+## Install on FreeDOS
 
-- the FOSS addon tarball — the in-tree GNU userland binaries
-  (`.bin`, plus `.exe` variants under `exe/`) + BWK awk.
-- the games build-script tarball — fetch.sh / build.sh / NOTES.md /
-  stubs.c / config shims for Doom + 5 games. No upstream sources
-  and no game binaries ride along.
-- `results.md` — uc386 vs gcc / Watcom / DJGPP. Read it with its
-  own caveats: uc386's *flat `.bin`* is 50–10,000× smaller, but the
-  shippable `.exe` carries a ~32.8 KB DOS/32A extender floor and is
-  *larger* than Watcom's on small programs.
+Use the [FreeDOS add-on CD or repository ZIP](../docs/freedos.md) on an
+installed FreeDOS system. Run `INSTALL.BAT` from the CD or extracted
+directory. Select either or both packages under Development in FDIMPLES.
 
-See `STATUS.md` for the per-item completion against `docs/addons.txt`.
+- `MPYTHON` installs MicroPython and sample scripts.
+- `UC386` installs HELLO, FACTOR, HEAD and WC with their C sources.
 
-## Layout
+The compiler runs on the host. The media include `HOST.ZIP` with the
+compiler, build tools and instructions in `BUILD.TXT`. Supply Python
+3.11 or later and NASM.
 
-```
-addons/
-├── README.md          ← this file
-├── STATUS.md          ← per-item completion report
-├── harness/           ← Python build/test driver shared by everything
-│   ├── build.py       ← compile+run addons under dos_emu
-│   ├── exe.py         ← .asm → nasm OMF → upyle → MZ+LE .exe
-│   ├── compare.py     ← size comparison, writes results.md
-│   ├── package.py     ← release tarballs
-│   ├── watcom_dosbox.py ← DOS-hosted Open Watcom under DOSBox-X
-│   └── test_addons.py
-├── gnu/               ← GNU-licensed userland (coreutils, awk, …)
-│   └── <util>/        ← per-tool: source, manifest.toml, expected outputs
-├── games/             ← DPMI-era game build scripts (no shipped binaries)
-│   └── <game>/        ← per-game: fetch.sh, build.sh, NOTES
-├── test_gnu_addons.py ← parametrized regression run over the manifests
-└── results.md         ← size comparison: uc386 vs gcc/watcom/djgpp
+## Build and test from source
+
+Run these commands from the uc386 checkout in a virtual environment.
+
+```sh
+python -m pip install pytest unicorn upyle -e .
+python -m addons.harness.build smoke
+python -m addons.harness.build gnu echo
+python -m addons.harness.build gnu all
+python -m addons.harness.exe addons/gnu/echo/main.c -o ECHO.EXE
 ```
 
-The release installers are built by `package.py` at release time;
-there is no checked-in `installer/` tree.
+`smoke` builds and runs `examples/hello.c` in the emulator. The `gnu`
+commands use the manifests under `gnu/`. The 17 programs include
+utilities, runtime tests and three sbase ports. The last command
+makes a DOS/32A executable.
 
-## Phases
+Use a Unix shell, Bison and a host C compiler for the separate BWK awk
+and [DOOM](games/README.md) builds. Build both before the full test run.
 
-The work split into nine tracked tasks. Order reflects dependency,
-not priority — the foundation had to land first or none of the rest
-was testable.
-
-1. ✓ **Foundation** — directory layout, `harness/build.py`, plan
-   (this file). Smoke test on `examples/hello.c`.
-2. ✓ **Trivial in-tree utilities** — `true`, `false`, `echo`, `cat`,
-   `yes` written from scratch in `addons/gnu/<name>/main.c`. Each
-   exercises a slice of the runtime (exit codes, string output,
-   stdin→stdout, looping with cap).
-3. ✓ **argv plumbing** — `argv` reaches `main` both under
-   `dos_emu.run()` and in a real `.exe`, where the bridge stub reads
-   the DOS PSP command tail at `[es:0x80]`. Pinned by the
-   `argv_probe` addon.
-4. ◑ **Real GNU coreutils** — three `sbase` ports (`sbase-cat`,
-   `sbase-head`, `sbase-tee`) plus BWK awk build from upstream
-   source. A broader coreutils sweep is not done.
-5. ✗ **gawk** — `addons/gnu/gawk/` is a doc-only stub (NOTES +
-   fetch/build scripts, no working port). Still the tallest single
-   port; needs a regex implementation in libc.
-6. ✓ **Comparison build matrix** — gcc (host ELF baseline), Watcom
-   (`wcc386`), and DJGPP columns recorded in `results.md` by
-   `harness/compare.py`.
-7. ✓ **Game build scripts** — Doom (id Software open release),
-   Duke3D / Build (3D Realms), Heretic / Hexen (Raven), ROTT
-   (Apogee). Scripts download upstream sources and build locally;
-   we **do not ship the upstream sources**. Only Doom currently
-   boots end-to-end — see `STATUS.md` and each `games/*/NOTES.md`
-   for how far the others get.
-8. ✓ **DOS installers** — two separate installers shipped via GitHub
-   releases, built by `harness/package.py`:
-   - **FOSS installer**: built GNU userland binaries (clear GPL
-     provenance, OK to redistribute). The release tarball also
-     ships per-addon source + `manifest.toml` + a top-level
-     `test_addons.py` that exercises each binary under
-     `uc386.dos_emu` and asserts stdout/exit against the manifest.
-   - **Abandonware installer**: built game binaries from each game's
-     public-source release. Original source releases (Doom, Duke3D,
-     Heretic, Hexen, ROTT) ship under GPL or similar; the resulting
-     binaries are derivative works under those licenses. We DO
-     ship the binaries — but **never the data files** (WAD, GRP,
-     etc.), which remain proprietary. Users supply their own.
-     Build scripts also ride along so users can rebuild from source
-     if they don't trust our binaries. Today's tarball ships
-     `bin/doom/doom.bin` (the only game that boots end-to-end);
-     the rest will join as their link-time gaps close.
-
-9. ✓ **MicroPython port** — **moved out of this tree.** It now lives
-   in its own repo,
-   [freedos_micro_python](https://github.com/avwohl/freedos_micro_python).
-   A working DOS Python REPL: expressions, `def`/`class`, list
-   comprehensions, `try/except`, and the common builtins. It remains
-   uc386's toughest end-to-end test; `tests/test_micropython_integration.py`
-   is what's left here.
-
-## Running the harness
-
-```
-.venv/bin/python -m addons.harness.build            # show usage
-.venv/bin/python -m addons.harness.build smoke      # build+run examples/hello.c
-.venv/bin/python -m addons.harness.build gnu echo   # one addon
-.venv/bin/python -m addons.harness.build gnu all    # all of gnu/ (17/17)
-.venv/bin/python -m addons.harness.build games      # game build scripts
+```sh
+ci/build_ports.sh
+python -m pytest tests/ addons/ ci/test_checks.py -rs
 ```
 
-Regression run over every manifest, as CI does it:
+For the optional MicroPython startup test, set `FREEDOS_MP_BIN` to the
+absolute path of `build/micropython.bin` from
+[freedos_micro_python](https://github.com/avwohl/freedos_micro_python).
+See [the media build instructions](../docs/freedos.md#build) for the
+port build, wheel directory and `addons.harness.freedos` command.
 
-```
-.venv/bin/pytest addons/test_gnu_addons.py          # 17 passed
-```
+## Release archives
 
-## License notes
+Run `python -m addons.harness.package --version dev` to create local
+archives under `dist/`. Use `--foss-only` or `--games-only` to build one.
 
-`addons/gnu/*` source written in this repo is GPL-3.0-or-later (matches
-parent project). Anything we *download* keeps its upstream license —
-the harness records it in each `addons/gnu/<util>/LICENSE` if available.
-The abandonware installer ships only our build scripts, never the
-upstream game sources.
+- `uc386-foss-addons-dev.tar.gz` contains the sources, test runner and
+  flat images that built successfully. The packager adds existing
+  `build/exe/<name>.exe` files and the BWK `awk.bin` if available.
+  See the [archive README](RELEASE_README.md).
+- `uc386-games-build-scripts-dev.tar.gz` contains the game port files
+  and fetched source trees when present. The only optional game image
+  is `bin/doom/doom.bin`. The startup test runs without game data.
+
+The FreeDOS installer has its own [media builder](harness/freedos.py).
+See [releases](https://github.com/avwohl/uc386/releases) for published
+artifacts and [size comparisons](../docs/size.md) for the difference
+between a flat image and a DOS executable.
+
+The project's add-on code uses GPL-3.0-or-later. Third-party sources
+retain their upstream licenses.

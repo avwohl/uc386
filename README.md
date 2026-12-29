@@ -23,22 +23,39 @@ code generator and the DOS runtime.
 
 - Strict C23 by default. `--kr` rewrites pre-ANSI K&R code and GNU
   computed goto into standard C before parsing.
+- [Integer conversion warnings and C23 library support](https://github.com/avwohl/uc386/blob/main/docs/codegen.md#integer-constants)
+  for the flat 32-bit target.
 - Self-contained DOS `.exe` files bound to the DOS/32A extender,
   boot-tested under DOSBox in CI.
-- Compiles real third-party programs: DOOM, MicroPython, Kernighan's
-  awk, and 17 GNU utilities.
-- Compact code generation: `true` is 18 bytes as a flat `.bin`. A DOS
-  `.exe` carries a ~32.8 KB DOS/32A extender floor
-  ([docs/size.md](https://github.com/avwohl/uc386/blob/main/docs/size.md)).
-- Target: unmodified Watcom-era DOS games such as Descent and Duke
-  Nukem 3D ([docs/design.md](https://github.com/avwohl/uc386/blob/main/docs/design.md)).
+- Builds MicroPython, BWK awk and the DOOM startup test. The
+  [add-on tests](https://github.com/avwohl/uc386/blob/main/addons/README.md)
+  also cover 17 utilities and test programs, including three sbase ports.
+- [Size comparisons](https://github.com/avwohl/uc386/blob/main/docs/size.md)
+  report flat images and DOS executables separately.
+
+## FreeDOS add-on
+
+The [media build](https://github.com/avwohl/uc386/blob/main/docs/freedos.md)
+writes `dist/freedos/`. Boot an installed FreeDOS system. Mount
+`UC386MP.ISO` as a data CD or extract `U386REPO.ZIP`. Run `INSTALL.BAT`
+from the root of the CD or the extracted directory. In FDIMPLES, open
+Development, press Space to select either or both packages, then Tab
+to OK and press Enter.
+
+- **MPYTHON** installs MicroPython. Run `MP HELLO.PY` from
+  `C:\DEVEL\MPYTHON` for a greeting and the sum 55.
+- **UC386** installs four DOS programs and their C sources. Run
+  `HELLO` or `FACTOR 84` from `C:\DEVEL\UC386`.
+
+The compiler runs on a host with Python 3.11 or later and NASM.
+For an offline build, extract `HOST.ZIP` there and read `BUILD.TXT`.
 
 ## Install
 
-From PyPI:
+Use Python 3.11 or later in a virtual environment.
 
 ```
-pip install uc386
+python -m pip install uc386
 ```
 
 That gets you the `uc386` driver, the bundled `i386_dos_libc.asm`,
@@ -59,19 +76,16 @@ uc386 hello.c -o hello.asm -I "$UC386_INC"
 `examples/hello.c` declares its one prototype inline specifically so
 it compiles with no `-I` at all.
 
-That install compiles C to `.asm`. Building a bootable DOS `.exe`
-additionally needs `pip install upyle` and the `addons/harness/`
-tree, which ships only in the source checkout — see
-[`docs/path-a-mz-le.md`](https://github.com/avwohl/uc386/blob/main/docs/path-a-mz-le.md).
-
-Source checkout for development:
+For development, use a source checkout. The last command builds a
+self-contained DOS executable with the linker from `upyle`.
 
 ```
 sudo apt-get install -y python3 python3-venv nasm    # Debian/Ubuntu
 git clone https://github.com/avwohl/uc386 && cd uc386
 python3 -m venv .venv && . .venv/bin/activate
-pip install pytest unicorn upyle -e .
+python3 -m pip install pytest unicorn upyle -e .
 python3 -m pytest tests/
+python3 -m addons.harness.exe examples/hello.c -o HELLO.EXE
 ```
 
 CI runs the [uc80 program tests](https://github.com/avwohl/uc386/blob/main/docs/optimizer_testing.md)
@@ -87,6 +101,7 @@ DJGPP / OpenWatcom comparison columns, are documented in
 
 ## Documentation
 
+- [FreeDOS add-on CD](https://github.com/avwohl/uc386/blob/main/docs/freedos.md) - Build, install and test the CD and package repository.
 - [docs/status.md](https://github.com/avwohl/uc386/blob/main/docs/status.md) - suite results, `--kr`, highlights, libc status
 - [docs/size.md](https://github.com/avwohl/uc386/blob/main/docs/size.md) - executable sizes against Open Watcom and DJGPP
 - [docs/codegen.md](https://github.com/avwohl/uc386/blob/main/docs/codegen.md) - 386 data types, calls, startup and console output
@@ -104,6 +119,7 @@ DJGPP / OpenWatcom comparison columns, are documented in
 - [cpmdroid](https://github.com/avwohl/cpmdroid) - Z80/CP/M emulator for Android phones and tablets. It emulates the RomWBW HBIOS interface and a VT100 terminal.
 - [cpmemu](https://github.com/avwohl/cpmemu) - Z80/CP/M emulator for Linux and Windows, with Z80 and 8080 CPU cores. It translates the BDOS and BIOS calls of CP/M 2.2 programs to the host file system.
 - [dosiz](https://github.com/avwohl/dosiz) - MS-DOS emulator for Linux. It uses the dosbox-staging CPU core and translates system calls in the manner of cpmemu. It is the intended test host for uc386.
+- [freedos_micro_python](https://github.com/avwohl/freedos_micro_python) - MicroPython for FreeDOS, built with uc386.
 - [pyle](https://github.com/avwohl/pyle) - OMF to MZ+LE linker written in pure Python. It builds the DOS `.exe` files of uc386 and needs no Open Watcom. The repository is `pyle` but the package is `upyle`.
 - [qxDOS](https://github.com/avwohl/qxDOS) - DOS emulator app for iOS and macOS with a SwiftUI interface. DOSBox Staging supplies the emulated i386 hardware.
 - [uc80](https://github.com/avwohl/uc80) - C compiler for the Z80 processor and CP/M. This sibling backend shares the C23 frontend of uc_core.

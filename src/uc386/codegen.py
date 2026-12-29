@@ -296,6 +296,8 @@ class _FuncCtx:
         # `_f__x` in `.data`/`.bss` instead of a frame slot, so the
         # value persists across calls.
         self.local_static_labels: dict[str, str] = {}
+        self.static_keys: dict[int, str] = {}
+        self._static_scopes: list[dict[str, str]] = []
         # Nested-function name → mangled top-level name. GCC nested
         # function definitions inside a function body get lifted to
         # file-scope functions with mangled names; references in the
@@ -347,12 +349,15 @@ class _FuncCtx:
         # labels so two functions with the same `static int x` don't
         # collide.
         self.func_name: str = ""
+        self.source_name: str = ""
+        self.varargs_disp: int | None = None
         # Back-pointer to the CodeGenerator so `enter_scope` /
         # `exit_scope` can drive the struct-tag alias chain stored on
         # the codegen. Set by `_function` immediately after construction.
         self._codegen_ref: object | None = None
 
     def enter_scope(self) -> None:
+        self._static_scopes.append(self.local_static_labels.copy())
         self.slots.append({})
         self.types.append({})
         # Snapshot frame_size so exit_scope can reclaim space allocated
@@ -365,6 +370,7 @@ class _FuncCtx:
             self._codegen_ref._struct_aliases.append({})
 
     def exit_scope(self) -> None:
+        self.local_static_labels = self._static_scopes.pop()
         self.slots.pop()
         self.types.pop()
         # Restore frame_size to the value at enter_scope. max_frame_size
@@ -392,6 +398,8 @@ class _FuncCtx:
         # without bumping frame_size. The emit walk re-enters the same
         # scopes and replays the bindings; the slot itself is stable.
         key = id(decl) if decl is not None else None
+        if decl is not None:
+            self.local_static_labels.pop(name, None)
         if key is not None and key in self.decl_disps:
             disp = self.decl_disps[key]
             self.slots[-1][name] = disp
@@ -709,6 +717,10 @@ class CodeGenerator:
             kind="typedef", name=name,
         )
         _, rt = resolve_type_from_decl(decl_specs, declarator)
+        if rt.kind == "typeof" and isinstance(rt.typeof_operand, ast.NullptrLiteral):
+            # This type is known even at file scope, before a function
+            # context exists to resolve other typeof expressions.
+            rt = dataclasses.replace(rt, kind="basic", name="nullptr", typeof_operand=None)
         # GCC vector typedefs (rewritten from __attribute__((vector_size)))
         # mark the resulting array as is_vector so codegens route through
         # vector-specific paths.
@@ -824,11 +836,10 @@ class CodeGenerator:
         # emitted after all functions are codegen'd) can resolve
         # `&&label` initializers.
         self._function_user_labels: dict[str, dict[str, str]] = {}
-        # Per-function snapshot of `local_static_labels` (name in the
-        # function's local scope → mangled global key). Lets static-
-        # local globals whose init references another static local
-        # (`static int *hx = gx;`) resolve at emit time.
-        self._function_local_static: dict[str, dict[str, str]] = {}
+        # Initializers are emitted after their blocks close. Save the
+        # bindings at each declaration, including any shadowed arrays.
+        self._static_bindings: dict[str, dict[str, str]] = {}
+        self._init_labels: dict[str, str] = {}
         # Static-local global key (e.g. `simulator_kernel__op_map`) →
         # the owning function's name. Lets `_emit_global_init` know
         # which function's label table to consult when expanding
@@ -845,6 +856,7 @@ class CodeGenerator:
         # `_emit_call` only fires when the param types are known.
         self._func_return_types = {}
         self._func_param_types = {}
+        self._variadic_functions = set()
         # Pre-register a few GCC builtins so calls without an explicit
         # declaration know the right (complex) ABI.
         for name, base in (
@@ -889,6 +901,8 @@ class CodeGenerator:
                 self._func_param_types[d.name] = [
                     p.param_type for p in d.params
                 ]
+                if function_is_variadic(d):
+                    self._variadic_functions.add(d.name)
                 fa = getattr(d, "alignment", None)
                 if fa is not None:
                     self._func_alignments[d.name] = fa
@@ -898,6 +912,8 @@ class CodeGenerator:
                 if fa is not None:
                     self._func_alignments[d.name] = fa
                 self._func_param_types[d.name] = list(d.var_type.param_types)
+                if d.var_type.is_variadic:
+                    self._variadic_functions.add(d.name)
 
         # Reset struct + globals state. Structs need to be registered
         # before globals because a global of struct type will look up the
@@ -1247,7 +1263,9 @@ class CodeGenerator:
                 out.append(f"        align {align}")
             out.append(f"_{name}:")
             self._emitting_for_func = self._static_local_owner.get(name, "")
+            self._init_labels = self._static_bindings.get(name, {})
             out += self._emit_global_init(ty, init, name)
+            self._init_labels = {}
             self._emitting_for_func = ""
         # File-scope compound literals interned via
         # `_intern_compound_global` (e.g. `&(struct S){...}` as an
@@ -1372,6 +1390,8 @@ class CodeGenerator:
         Pointer-typed globals with `&other_global` initializers will land
         when there's a clear use case; for now they raise.
         """
+        while isinstance(init, ast.GenericSelection):
+            init = self._select_generic_arm(init, self._static_init_ctx())
         # Scalar globals with optional braces around the value:
         # `int x = {1};` is equivalent to `int x = 1;`.
         if (
@@ -1423,7 +1443,7 @@ class CodeGenerator:
                     and isinstance(stripped.operand, ast.Identifier)
                 ):
                     inner_name = self._resolve_static_init_name(
-                        stripped.operand.name
+                        stripped.operand.name.text
                     )
                     if (
                         inner_name in self._globals
@@ -1485,7 +1505,7 @@ class CodeGenerator:
                 and _opt(init) == "&"
                 and isinstance(init.operand, ast.Identifier)
             ):
-                inner_name = self._resolve_static_init_name(init.operand.name)
+                inner_name = self._resolve_static_init_name(init.operand.name.text)
                 if (
                     inner_name in self._globals
                     or inner_name in self._func_return_types
@@ -2899,10 +2919,9 @@ class CodeGenerator:
             except CodegenError:
                 return None
         if isinstance(expr, ast.Identifier):
-            if expr.name.text in self._globals or expr.name.text in self._extern_vars:
-                return f"_{expr.name.text}", 0
-            if expr.name.text in self._func_return_types:
-                return f"_{expr.name.text}", 0
+            key = self._resolve_static_init_name(expr.name.text)
+            if key in self._globals or key in self._extern_vars or key in self._func_return_types:
+                return f"_{key}", 0
             return None
         if isinstance(expr, ast.UnaryOp) and _opt(expr) == "*":
             # `*p` where p is a pointer-arithmetic expression. Lower as
@@ -2919,7 +2938,7 @@ class CodeGenerator:
             # `obj.field` — resolve obj's address, then add field offset.
             try:
                 obj_ty = self._type_of(
-                    expr.obj, _FuncCtx(),
+                    expr.obj, self._static_init_ctx(),
                 )
             except CodegenError:
                 return None
@@ -2946,12 +2965,17 @@ class CodeGenerator:
             return base_label, base_off + m_off
         if isinstance(expr, ast.Index):
             # `arr[i]` — resolve arr's address, then add i*sizeof(elem).
-            inner = self._resolve_static_addr(expr.array, name)
-            if inner is None:
-                return None
+            array, index = expr.array, expr.index
+            ctx = self._static_init_ctx()
             try:
-                arr_ty = self._type_of(expr.array, _FuncCtx())
+                arr_ty = self._type_of(array, ctx)
+                if not self._is_pointer_like(arr_ty):
+                    array, index = index, array
+                    arr_ty = self._type_of(array, ctx)
             except CodegenError:
+                return None
+            inner = self._resolve_static_addr(array, name)
+            if inner is None:
                 return None
             if isinstance(arr_ty, _ltypes.PointerType):
                 elem_ty = arr_ty.base_type
@@ -2960,7 +2984,7 @@ class CodeGenerator:
             else:
                 return None
             try:
-                idx = self._const_eval(expr.index, name)
+                idx = self._const_eval(index, name)
             except CodegenError:
                 return None
             base_label, base_off = inner
@@ -2977,12 +3001,13 @@ class CodeGenerator:
                 while isinstance(e, ast.Cast):
                     e = e.expr
                 if isinstance(e, ast.Identifier):
-                    if e.name.text in self._globals:
-                        gty = self._globals[e.name.text]
+                    key = self._resolve_static_init_name(e.name.text)
+                    if key in self._globals:
+                        gty = self._globals[key]
                         return isinstance(
                             gty, (_ltypes.ArrayType, _ltypes.FunctionType),
                         )
-                    if e.name.text in self._func_return_types:
+                    if key in self._func_return_types:
                         return True
                     return False
                 if isinstance(e, ast.StringLiteral) or (
@@ -2994,10 +3019,12 @@ class CodeGenerator:
                     and _opt(e) == "&"
                 ):
                     return True
-                if isinstance(e, ast.Index):
-                    return True
-                if isinstance(e, (ast.Member, ast.ArrowMember)):
-                    return True
+                if (isinstance(e, (ast.Index, ast.Member, ast.ArrowMember))
+                        or isinstance(e, ast.UnaryOp) and _opt(e) == "*"):
+                    # An array row such as *matrix decays to its address.
+                    # Reading an ordinary pointer object is not constant.
+                    return isinstance(self._type_of(e, self._static_init_ctx()),
+                                      _ltypes.ArrayType)
                 if isinstance(e, ast.BinaryOp) and _opt(e) in ("+", "-"):
                     return _decays_to_static(e.left) or _decays_to_static(e.right)
                 return False
@@ -3029,7 +3056,7 @@ class CodeGenerator:
                     return None
                 addr_side = expr.right
             try:
-                arr_ty = self._type_of(addr_side, _FuncCtx())
+                arr_ty = self._type_of(addr_side, self._static_init_ctx())
             except CodegenError:
                 return None
             if isinstance(arr_ty, _ltypes.PointerType):
@@ -3064,6 +3091,8 @@ class CodeGenerator:
         we can't const-fold.
         """
         import struct
+        if isinstance(expr, ast.GenericSelection):
+            return self._const_eval_float(self._select_generic_arm(expr, self._static_init_ctx()), name)
         # Built-in infinity / nan markers.
         if (
             isinstance(expr, (ast.Call, ast.CallNoArgs))
@@ -3135,6 +3164,10 @@ class CodeGenerator:
         actually generating code (identifier reads, function calls, etc.)
         raises — globals can only be initialized from constants.
         """
+        if isinstance(expr, ast.NullptrLiteral):
+            return 0
+        if isinstance(expr, ast.GenericSelection):
+            return self._const_eval(self._select_generic_arm(expr, self._static_init_ctx()), name)
         if isinstance(expr, ast.IntLiteral):
             return int_value(expr)
         if isinstance(expr, ast.CharLiteral):
@@ -3283,6 +3316,8 @@ class CodeGenerator:
             # already integer constants by the time codegen runs.
             if expr.name.text in self._enum_constants:
                 return self._enum_constants[expr.name.text]
+            if expr.name.text in ("true", "false"):
+                return int(expr.name.text == "true")
             raise CodegenError(
                 f"global `{name}`: initializer must be a constant "
                 f"expression (got Identifier `{expr.name.text}`)"
@@ -3373,7 +3408,6 @@ class CodeGenerator:
         decays — but not integer promotions) is matched against each
         listed type. The matching expression is selected; if none
         matches, the `default:` association is used (None type-key).
-        Falls back to the first arm if neither match nor default.
         """
         # A bare function-name Identifier has no real `_type_of`
         # representation in this codegen — it's represented as a
@@ -3387,6 +3421,7 @@ class CodeGenerator:
             isinstance(ctrl_expr, ast.Identifier)
             and ctrl_expr.name.text in self._func_return_types
             and not ctx.has_local(ctrl_expr.name.text)
+            and ctrl_expr.name.text not in ctx.local_static_labels
             and ctrl_expr.name.text not in self._globals
         ):
             ret_ty = self._func_return_types[ctrl_expr.name.text]
@@ -3395,11 +3430,12 @@ class CodeGenerator:
                 base_type=_ltypes.FunctionType(
                     return_type=ret_ty,
                     param_types=list(param_tys),
+                    is_variadic=ctrl_expr.name.text in self._variadic_functions,
                 )
             )
         if ctrl_ty is None:
             ctrl_ty = self._type_of(ctrl_expr, ctx)
-        ctrl_ty = self._strip_qualifiers(ctrl_ty)
+        ctrl_ty = self._strip_qualifiers(self._expand_typedef_type(ctrl_ty))
         # Decay arrays to pointers and functions to pointers, the way
         # _Generic sees the controlling expression.
         if isinstance(ctrl_ty, _ltypes.ArrayType):
@@ -3411,15 +3447,13 @@ class CodeGenerator:
             if isinstance(assoc, ast.GenericDefault):
                 default_arm = assoc.expr
                 continue
-            assoc_ty = _to_legacy_type(assoc.target_type)
+            assoc_ty = self._expand_typedef_type(_to_legacy_type(assoc.target_type))
+            assoc_ty = self._deep_resolve_typeof(assoc_ty, ctx)
             if self._types_equal(ctrl_ty, self._strip_qualifiers(assoc_ty)):
                 return assoc.expr
         if default_arm is not None:
             return default_arm
-        # Fall back to the first arm if a match is required and none
-        # was found — keeps codegen producing *something*.
-        first = expr.associations[0]
-        return first.expr
+        raise CodegenError("no matching association or default in _Generic")
 
     @staticmethod
     def _strip_qualifiers(t: _ltypes.TypeNode) -> _ltypes.TypeNode:
@@ -3479,14 +3513,23 @@ class CodeGenerator:
         if isinstance(a, _ltypes.ComplexType):
             return a.base_type == b.base_type
         if isinstance(a, _ltypes.FunctionType):
+            if a.is_variadic != b.is_variadic:
+                return False
             if not self._types_equal(a.return_type, b.return_type):
                 return False
-            if len(a.param_types) != len(b.param_types):
+            # Function definitions can retain a single unnamed void.
+            # Abstract declarators represent the same list as empty.
+            def parameters(t):
+                params = t.param_types
+                if (len(params) == 1 and isinstance(params[0], _ltypes.BasicType)
+                        and params[0].name == "void"):
+                    return ()
+                return params
+
+            ap, bp = parameters(a), parameters(b)
+            if len(ap) != len(bp):
                 return False
-            return all(
-                self._types_equal(pa, pb)
-                for pa, pb in zip(a.param_types, b.param_types)
-            )
+            return all(self._types_equal(pa, pb) for pa, pb in zip(ap, bp))
         return False
 
     def _intern_string(self, value: str, is_wide: bool = False) -> str:
@@ -3679,6 +3722,7 @@ class CodeGenerator:
             ctx.escaped = address_taken_names(fn.body, taint_all=True)
         ctx.return_type = fn.return_type
         ctx.func_name = fn.name
+        ctx.source_name = getattr(fn, "_source_name", fn.name)
         ctx._codegen_ref = self
         # If this is a lifted nested function, inherit the outer's
         # capture remapping so references in our body to outer locals
@@ -3971,12 +4015,15 @@ class CodeGenerator:
             )
             disp += 4
         for param in fn.params:
-            if param.name is None:
+            if isinstance(param.param_type, _ltypes.BasicType) and param.param_type.name == "void":
                 continue
-            self._check_supported_type(param.param_type, param.name)
-            ctx.alloc_param(param.name, disp, param.param_type)
+            if param.name is not None:
+                self._check_supported_type(param.param_type, param.name)
+                ctx.alloc_param(param.name, disp, param.param_type)
             size = self._size_of(param.param_type)
             disp += (size + 3) & ~3
+        if function_is_variadic(fn):
+            ctx.varargs_disp = disp
         # Pre-allocate VLA size-capture slots for params with side
         # effects (`int b[a++]`). Each unique side-effect expression
         # gets a 4-byte hidden local. After alloc, replace ArrayType
@@ -4074,10 +4121,6 @@ class CodeGenerator:
         # Save the user-label map for this function so static-local
         # globals (emitted later from `.data`) can resolve `&&label`.
         self._function_user_labels[fn.name] = dict(ctx.user_labels)
-        # Same for static-local mappings: a static-local pointer can
-        # be initialized with the address of another static-local
-        # array in the same function.
-        self._function_local_static[fn.name] = dict(ctx.local_static_labels)
 
         body = self._compound(fn.body, ctx)
 
@@ -4726,6 +4769,10 @@ class CodeGenerator:
         # is technically valid C and reads the outer i).
         if isinstance(node, (ast.VarDecl, _SynthLocalVar)):
             t = ctx.decl_types.get(id(node))
+            if id(node) in ctx.static_keys:
+                ctx.local_static_labels[node.name] = ctx.static_keys[id(node)]
+            else:
+                ctx.local_static_labels.pop(node.name, None)
             if t is not None:
                 ctx.slots[-1][node.name] = 0
                 ctx.types[-1][node.name] = t
@@ -5190,6 +5237,10 @@ class CodeGenerator:
                         node.var_type.param_types
                     )
                 return
+            # Select the string before inferring the length of a local array.
+            if isinstance(node.var_type, _ltypes.ArrayType):
+                while isinstance(node.init, ast.GenericSelection):
+                    node.init = self._select_generic_arm(node.init, ctx)
             var_type = self._resolved_var_type(node)
             # `__typeof__(expr) v;` — lower the typeof to its concrete
             # type now that `ctx` can resolve the operand, and persist
@@ -5224,6 +5275,7 @@ class CodeGenerator:
             # via `_var_init` (which sees the AST node and binds an
             # EXTERN_REDIRECT marker in the current scope).
             if node.storage_class == "extern":
+                ctx.local_static_labels.pop(node.name, None)
                 if node.name not in self._globals and node.name not in self._extern_vars:
                     self._extern_vars[node.name] = var_type
                 return
@@ -5234,12 +5286,17 @@ class CodeGenerator:
             # transparently routes through `local_static_labels` →
             # `_globals` for reads and writes.
             if node.storage_class == "static":
-                mangled = f"_{ctx.func_name}__{node.name}"
-                key = mangled[1:]  # strip leading `_` to match _globals keys
+                base = key = f"{ctx.func_name}__{node.name}"
+                serial = 0
+                while key in self._globals or key in self._func_return_types or key in self._extern_vars:
+                    serial += 1
+                    key = f"{base}__{serial}"
+                ctx.static_keys[id(node)] = key
+                ctx.local_static_labels[node.name] = key
                 self._globals[key] = var_type
                 if node.init is not None:
                     self._global_inits[key] = node.init
-                ctx.local_static_labels[node.name] = key
+                    self._static_bindings[key] = ctx.local_static_labels.copy()
                 self._static_local_owner[key] = ctx.func_name
                 return
             # VLA arrays get a 4-byte pointer slot instead of a
@@ -5352,7 +5409,7 @@ class CodeGenerator:
     # transparently for `long *` etc.) but full slot codegen waits on a
     # 64-bit value-tracking pass.
     _SLOT_BASIC_NAMES = frozenset(
-        {"bool", "char", "short", "int", "long", "long long", "int128",
+        {"bool", "nullptr", "char", "short", "int", "long", "long long", "int128",
          "float", "double", "long double"}
     )
 
@@ -5665,6 +5722,8 @@ class CodeGenerator:
         t = decl.var_type
         if not isinstance(t, _ltypes.ArrayType) or t.size is not None:
             return t
+        while isinstance(decl.init, ast.GenericSelection):
+            decl.init = self._select_generic_arm(decl.init, self._static_init_ctx())
         # `extern T arr[];` — size lives in another translation unit,
         # not knowable here. Return as-is; we never need to allocate a
         # frame slot for an extern, just emit a NASM extern label.
@@ -5926,6 +5985,7 @@ class CodeGenerator:
 
     _BASIC_SIZES = {
         "bool": 1,          # C99 _Bool
+        "nullptr": 4,       # C23 nullptr_t has the layout of void *
         "char": 1,
         "short": 2,
         "int": 4,
@@ -9002,11 +9062,11 @@ class CodeGenerator:
     # ---- identifier resolution (local vs global) ----------------------
 
     def _identifier_type(self, name: str, ctx: _FuncCtx) -> _ltypes.TypeNode:
-        # `__func__` / `__FUNCTION__` (C99 / GCC) — a const char*
-        # pointing to the current function's name.
+        # The name is an array including its terminator, even in sizeof.
         if name in ("__func__", "__FUNCTION__", "__PRETTY_FUNCTION__"):
-            return _ltypes.PointerType(
+            return _ltypes.ArrayType(
                 base_type=_ltypes.BasicType(name="char", is_const=True),
+                size=make_int_lit(len(ctx.source_name.encode("utf-8")) + 1),
             )
         # A `static` local lives as a global under a mangled name; route
         # through the remapping table so callers don't need to know.
@@ -9035,6 +9095,8 @@ class CodeGenerator:
         if name in self._enum_constants:
             # Enum constants are int-typed in C.
             return _ltypes.BasicType(name="int")
+        if name in ("true", "false"):
+            return _ltypes.BasicType(name="bool")
         raise CodegenError(f"unknown identifier `{name}`")
 
     def _is_extern_redirect(self, name: str, ctx: _FuncCtx) -> bool:
@@ -9346,30 +9408,12 @@ class CodeGenerator:
             return s.encode("utf-8", errors="surrogateescape")
 
     def _resolve_static_init_name(self, name: str) -> str:
-        """While emitting a static-local global init, an Identifier
-        like `gx` may refer to another static-local in the same
-        function. Map it through the saved per-function table so the
-        emitted address is the right mangled global key.
-        """
-        owner = self._emitting_for_func
-        if not owner:
-            return name
-        return self._function_local_static.get(owner, {}).get(name, name)
+        return self._init_labels.get(name, name)
 
     def _static_init_ctx(self) -> "_FuncCtx":
-        """A `_FuncCtx` seeded with the static-local label map of the
-        function that owns the global initializer currently being
-        emitted. `_const_eval` consults `_type_of` for `sizeof(x)`;
-        when `x` is a *sibling* function-local static (hoisted to a
-        mangled global, e.g. `f__letters`), an empty ctx can't map the
-        source name and const-eval wrongly bails to the float path
-        (git wrapper.c: `static const int n = ARRAY_SIZE(letters)-1;`).
-        Mirrors `_resolve_static_init_name`'s owner lookup.
-        """
+        """Resolve sizeof and pointer strides in the initializer's block."""
         c = _FuncCtx()
-        snap = self._function_local_static.get(self._emitting_for_func, {})
-        if snap:
-            c.local_static_labels = dict(snap)
+        c.local_static_labels = self._init_labels.copy()
         return c
 
     def _needs_recursive_init(self, expr: ast.Expression) -> bool:
@@ -9472,7 +9516,7 @@ class CodeGenerator:
     def _identifier_load(self, name: str, ctx: _FuncCtx) -> list[str]:
         """Lines that produce the value (or, for arrays/functions, the address) of `name` in eax."""
         if name in ("__func__", "__FUNCTION__", "__PRETTY_FUNCTION__"):
-            label = self._intern_string(ctx.func_name)
+            label = self._intern_string(ctx.source_name)
             return [f"        mov     eax, {label}"]
         # Nested fn with trampoline (this frame): `inner` (in value
         # position, e.g. `proc = inner` or `f(inner)`) yields the
@@ -9507,12 +9551,14 @@ class CodeGenerator:
         if name in self._enum_constants:
             # Enum constants lower as immediate integer loads.
             return [f"        mov     eax, {self._enum_constants[name]}"]
+        if name in ("true", "false"):
+            return [f"        mov     eax, {int(name == 'true')}"]
         raise CodegenError(f"unknown identifier `{name}`")
 
     def _identifier_address(self, name: str, ctx: _FuncCtx) -> list[str]:
         """Lines that compute &name into eax — for `&id` and as the base for indexing."""
         if name in ("__func__", "__FUNCTION__", "__PRETTY_FUNCTION__"):
-            label = self._intern_string(ctx.func_name)
+            label = self._intern_string(ctx.source_name)
             return [f"        mov     eax, {label}"]
         if name in ctx.trampolines:
             tramp_disp, _buf_disp = ctx.trampolines[name]
@@ -10467,11 +10513,13 @@ class CodeGenerator:
         # `_collect_locals`; their initializer fires once at program
         # load via the `.data` emission, not on every call.
         if decl.storage_class == "static":
+            ctx.local_static_labels[decl.name] = ctx.static_keys[id(decl)]
             return []
         # `extern int v;` inside a block: bind a sentinel in the
         # current scope so identifier reads route through the global
         # symbol instead of any outer local of the same name.
         if decl.storage_class == "extern":
+            ctx.local_static_labels.pop(decl.name, None)
             ctx.slots[-1][decl.name] = _EXTERN_REDIRECT
             ctx.types[-1][decl.name] = self._resolved_var_type(decl)
             return []
@@ -13487,27 +13535,17 @@ class CodeGenerator:
         return out
 
     def _va_start(self, args: list[ast.Expression], ctx: _FuncCtx) -> list[str]:
-        """Lower `va_start(ap, last)`: ap = (char *)&last + sizeof_padded(last).
+        """C23 va_start uses the end of the fixed cdecl arguments.
 
-        cdecl pushes args right-to-left so the variadic args follow
-        immediately after the last named param's stack slot. We compute
-        that address with a single `lea` and store it into `ap`.
+        The optional second argument is never evaluated. The parameter
+        layout includes any hidden return pointer and all padded slots.
         """
-        if len(args) != 2:
-            raise CodegenError("va_start expects exactly 2 arguments")
-        ap_expr, last_expr = args
-        if not isinstance(last_expr, ast.Identifier):
-            raise CodegenError(
-                "va_start: second argument must name a parameter"
-            )
-        last_name = last_expr.name.text
-        if not ctx.has_local(last_name):
-            raise CodegenError(
-                f"va_start: `{last_name}` is not a parameter or local"
-            )
-        last_disp = ctx.lookup(last_name)
-        last_padded = (self._size_of(ctx.lookup_type(last_name)) + 3) & ~3
-        after_disp = last_disp + last_padded
+        if len(args) not in (1, 2):
+            raise CodegenError("va_start expects one or two arguments")
+        if ctx.varargs_disp is None:
+            raise CodegenError("va_start requires a variadic function")
+        ap_expr = args[0]
+        after_disp = ctx.varargs_disp
         # Compute the destination's address (where ap lives) into ECX,
         # then store the variadic-args pointer at [ecx]. Supports any
         # lvalue form (Identifier / Index / Member / *p).
@@ -13814,6 +13852,8 @@ class CodeGenerator:
         anything we can't classify (call return when no prototype, etc.) —
         the conservative default keeps non-pointer code on the integer path.
         """
+        if isinstance(expr, ast.GenericSelection):
+            return self._type_of(self._select_generic_arm(expr, ctx), ctx)
         if isinstance(expr, ast.Identifier):
             return self._identifier_type(expr.name.text, ctx)
         if isinstance(expr, ast.IntLiteral):
@@ -13829,7 +13869,7 @@ class CodeGenerator:
             we = self._wide_char_elem_type(expr.value.text)
             return we if we is not None else _ltypes.BasicType(name="int")
         if isinstance(expr, ast.NullptrLiteral):
-            return _ltypes.PointerType(base_type=_ltypes.BasicType(name="void"))
+            return _ltypes.BasicType(name="nullptr")
         if isinstance(expr, ast.LabelAddr):
             return _ltypes.PointerType(base_type=_ltypes.BasicType(name="void"))
         if isinstance(expr, ast.OffsetofExpr):
@@ -14624,9 +14664,7 @@ class CodeGenerator:
             # already the character code, so it lowers exactly like IntLiteral.
             return [f"        mov     eax, {char_value(expr)}"]
         if isinstance(expr, ast.NullptrLiteral):
-            # `nullptr` is the integer 0 with pointer type. Loading 0 into
-            # EAX gives the right value for both pointer-init and pointer
-            # comparison contexts.
+            # All flat DOS null pointers have the same zero representation.
             return ["        mov     eax, 0"]
         if isinstance(expr, ast.LabelAddr):
             return [f"        mov     eax, {self._label_addr_text(expr.label, ctx)}"]
@@ -14839,6 +14877,8 @@ class CodeGenerator:
         (high:low). Mirrors `_eval_expr_to_eax` but maintains the full
         64-bit value through every node.
         """
+        if isinstance(expr, ast.GenericSelection):
+            return self._eval_expr_to_edx_eax(self._select_generic_arm(expr, ctx), ctx)
         # GCC statement expression: emit head items in scope, then
         # evaluate the trailing expression as long long.
         if isinstance(expr, ast.StmtExpr):
@@ -15900,6 +15940,8 @@ class CodeGenerator:
         consuming the value off the FPU stack — every code path here
         leaves exactly one extra value on st(0).
         """
+        if isinstance(expr, ast.GenericSelection):
+            return self._eval_float_to_st0(self._select_generic_arm(expr, ctx), ctx)
         ty = self._type_of(expr, ctx)
         if not self._is_float_type(ty):
             # Promote int → float via stack scratch. fild reads the
@@ -16620,8 +16662,8 @@ class CodeGenerator:
         # dos_emu it costs ~11 bytes per hello-world-class binary.
         # Decision: don't rewrite while the only target is dos_emu.
 
-        # Variadic builtins. `va_start(ap, last)` writes the address
-        # past `last` into `ap`; `va_end(ap)` is a no-op (cdecl needs
+        # Variadic builtins. va_start writes the address of the first
+        # variadic argument into ap. va_end is a no-op (cdecl needs
         # no per-call cleanup) — we still produce a 0 in EAX so the
         # call's value is defined when the user accidentally consumes
         # it. `va_arg` is handled at expression eval (see VaArgExpr).

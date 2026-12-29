@@ -1,7 +1,7 @@
 /* wchar.h - Wide character support (C95/C99)
  *
  * This implementation provides wide character support for the C locale.
- * Wide characters are 16-bit values (same as unsigned int on Z80).
+ * Wide characters are 16-bit values (unsigned short).
  */
 #ifndef _WCHAR_H
 #define _WCHAR_H

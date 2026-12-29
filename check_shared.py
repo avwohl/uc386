@@ -29,7 +29,7 @@ def measure(job):
         src.write_text(source)
         try:
             config = main.WATCOM_FLAT32
-            predefines = {**main.I386_DOS_PREDEFINES, **config.predefined_macros()}
+            predefines = main.target_predefines(config)
             pp = main.Preprocessor([str(INCLUDE)], target_predefines=predefines)
             unit = main._frontend_parse(pp.preprocess(source, str(src)), str(src), kr_prepass=False)
             optimizer = main.ASTOptimizer(3, type_config=config)

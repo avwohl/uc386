@@ -45,7 +45,9 @@ typedef short ptrdiff_t;
 typedef __WCHAR_TYPE__ wchar_t;
 #endif
 
-/* Maximum alignment type (on Z80, alignment is always 1) */
+typedef typeof(nullptr) nullptr_t;
+
+/* Maximum alignment type on the flat 386 target. */
 typedef long double max_align_t;
 
 /* Offset of member in struct */

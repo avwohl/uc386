@@ -90,7 +90,7 @@ void *bsearch(const void *key, const void *base, size_t nmemb,
 /* Wide character type (for multibyte functions) */
 #ifndef _WCHAR_T_DEFINED
 #define _WCHAR_T_DEFINED
-typedef unsigned int wchar_t;  /* 16-bit for Z80 */
+typedef unsigned short wchar_t;
 #endif
 
 /* Multibyte/wide character conversion limits */

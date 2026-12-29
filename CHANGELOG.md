@@ -3,6 +3,30 @@
 Notable changes to uc386. Releases before 0.2.5 are described on the
 [GitHub releases page](https://github.com/avwohl/uc386/releases).
 
+## 0.5.0 — 2026-12-29
+
+- Build a [FreeDOS add-on CD](docs/freedos.md) for uc386 and MicroPython.
+  Include the FDIMPLES package lists and the compressed FDNPKG index.
+- Resolve runtime callbacks defined by the program before assembly.
+  This lets NASM assemble the MicroPython packet driver.
+- Warn when an implicit conversion changes an integer literal. Use
+  `-Werror=constant-conversion` to reject the conversion. Reject literals
+  that exceed all permitted types before constant folding.
+- Keep block-scope static objects separate. Use the declaration's scope
+  for addresses, array rows and `sizeof` in static initializers.
+- Use the selected `_Generic` expression's type and value. Support C23
+  `va_start(ap)`, Boolean constants, `nullptr_t` and `<stdbit.h>`.
+  Use the source function name and array size for `__func__`.
+- Match the fast integer format macros and wide character types to DOS
+  storage. Add C locale collation, calendar formatting and single-byte
+  conversion checks. Correct `raise` for ignored and invalid signals.
+- Declare the byte argument of `memset` and `memchr` as `int`. The runtime
+  uses the low byte. Calls such as `memset(p, -1, n)` no longer warn.
+- Require upeep386 0.2.3 or later for signed displacements in folded
+  array indexes. This removes NASM overflow warnings in the AWK parser.
+- Add [portable regression tests](tests/test_uc80_regressions.py) from
+  [uc80](https://github.com/avwohl/uc80/tree/8314eac/tests).
+
 ## 0.4.1 — 2026-12-22
 
 - Require uc_core 0.6.1 or later. Keep attribute names, brackets and DOS

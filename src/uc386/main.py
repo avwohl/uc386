@@ -17,6 +17,7 @@ from uc_core import passes
 from uc_core.type_config import TypeConfig, WATCOM_FLAT32
 
 from .codegen import CodeGenerator, CodegenError
+from .diagnostics import check_integers
 from .optimizations import CONTROLS, LOCAL
 
 I386_DOS_PREDEFINES = {
@@ -48,8 +49,8 @@ I386_DOS_PREDEFINES = {
     "__UINT_LEAST32_TYPE__": "unsigned long",
     "__INT_LEAST64_TYPE__": "long long",
     "__UINT_LEAST64_TYPE__": "unsigned long long",
-    "__INT_FAST8_TYPE__": "signed char",
-    "__UINT_FAST8_TYPE__": "unsigned char",
+    "__INT_FAST8_TYPE__": "int",
+    "__UINT_FAST8_TYPE__": "unsigned int",
     "__INT_FAST16_TYPE__": "int",
     "__UINT_FAST16_TYPE__": "unsigned int",
     "__INT_FAST32_TYPE__": "int",
@@ -131,6 +132,15 @@ I386_DOS_PREDEFINES = {
     "__ORDER_BIG_ENDIAN__": "4321",
     "__ORDER_PDP_ENDIAN__": "3412",
 }
+
+
+def target_predefines(config=WATCOM_FLAT32):
+    """Use the DOS wchar_t and the native register width for fast integers."""
+    defines = {**I386_DOS_PREDEFINES, **config.predefined_macros()}
+    for key in ("__WCHAR_TYPE__", "__INT_FAST8_TYPE__", "__UINT_FAST8_TYPE__",
+                "__INT_FAST16_TYPE__", "__UINT_FAST16_TYPE__"):
+        defines[key] = I386_DOS_PREDEFINES[key]
+    return defines
 
 
 def _mangling_prefix(path: Path) -> str:
@@ -288,6 +298,7 @@ def _mangle_static_globals(unit, prefix: str, type_prefix: str = "") -> None:
         if isinstance(node, ast_module.FunctionDef):
             leaf = _innermost_declarator(node.declarator)
             if leaf is not None:
+                node._source_name = leaf.name.text
                 leaf.name = _rename_token(leaf.name, shadowed)
             param_names: set[str] = set()
             for ptok in _function_param_idents(node.declarator):
@@ -415,6 +426,9 @@ def main(argv=None) -> int:
                     help="enable the K&R / implicit-int source pre-pass "
                          "(pre-ANSI sources). Off by default — modern code "
                          "pays no cost.")
+    ap.add_argument("-Werror=constant-conversion", dest="error_constant_conversion",
+                    action="store_true",
+                    help="reject implicit conversions that change an integer literal's value")
     ap.add_argument("--no-ast-optimize", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--test-pass",
                     choices=sorted(CONTROLS), help=argparse.SUPPRESS)
@@ -502,6 +516,7 @@ def main(argv=None) -> int:
 
     try:
         asts = []
+        errors = 0
         for p in input_paths:
             # C sources sometimes contain Latin-1 / extended ASCII
             # bytes (e.g. embedded `\377` characters in string
@@ -509,9 +524,9 @@ def main(argv=None) -> int:
             # those bytes survive and the lexer's char-by-char path
             # treats them as ordinary high-bit characters.
             source = p.read_text(errors="surrogateescape")
+            pp = None
             if not args.no_preprocess:
-                pp_predefines = {**I386_DOS_PREDEFINES, **type_config.predefined_macros()}
-                pp = Preprocessor(args.include, target_predefines=pp_predefines)
+                pp = Preprocessor(args.include, target_predefines=target_predefines(type_config))
                 for define in args.define:
                     if "=" in define:
                         name, value = define.split("=", 1)
@@ -530,8 +545,12 @@ def main(argv=None) -> int:
                 if args.preprocess_only:
                     print(source)
                     continue
-            asts.append(_frontend_parse(source, str(p), kr_prepass=args.kr))
+            unit = _frontend_parse(source, str(p), kr_prepass=args.kr)
+            errors += check_integers(unit, p, pp, type_config, args.error_constant_conversion)
+            asts.append(unit)
 
+        if errors:
+            return 1
         if args.preprocess_only:
             return 0
 

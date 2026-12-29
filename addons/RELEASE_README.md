@@ -1,99 +1,68 @@
-# uc386 FOSS addons — release tarball
+# uc386 FOSS add-ons
 
-This tarball ships **built binaries + source + a test runner** for
-the GNU/MIT-licensed userland that runs on top of the [uc386][uc]
-C compiler. Every binary is a flat-32 i386 image emitted by uc386
-through NASM; load it under `uc386.dos_emu` (or any flat-binary
-emulator that initialises EAX=argc / EBX=&argv[0]).
+Extract the archive and change to `uc386-foss/`. It contains the
+sources, emulator tests and successfully built flat i386 images.
+Look in `exe/` for any DOS/32A executables included with the build.
+Run those directly under DOS. For example, use `exe\echo.exe hi` if
+`echo.exe` is present.
 
-[uc]: https://github.com/avwohl/uc386
+## Run the emulator tests
 
-## Layout
+Use Python 3.11 or later on the host. The `.bin` files need a flat
+image loader such as `uc386.dos_emu`.
 
-```
-uc386-foss/
-  *.bin             ← 17 utility binaries + awk.bin (flat-32 images)
-  exe/<name>.exe    ← the same programs as real DOS executables
-  src/<name>/       ← per-addon: manifest.toml + sources
-  src/_sbase_shim/  ← shared sbase headers (used by sbase-cat etc.)
-  src/awk-bwk/      ← BWK awk fetch.sh / build.sh / NOTES
-  src/awk-bwk/upstream/ ← one-true-awk source tree (when awk.bin ships)
-  src/gawk/         ← GNU gawk (doc-only — see NOTES.md for blockers)
-  test_addons.py    ← walks src/<name>/manifest.toml, runs each .bin
-  README.md         ← this file
-  LICENSE / SBASE-LICENSE / AWK-LICENSE
+```sh
+python -m pip install uc386 unicorn
+python test_addons.py
+python test_addons.py --name wc -v
 ```
 
-## Run the binaries
+The runner reads `src/<name>/manifest.toml` for each utility and test
+program. It supplies arguments, input and virtual files, then checks
+the exit status and any expected output. Missing images are skipped.
+If `awk.bin` is present, the runner also checks that BWK awk prints
+`6` for `BEGIN { print 2*3 }`, even when you select one manifest.
 
-Each `<name>.bin` is a flat-binary i386 program. Three paths to
-run them:
+To run one image in Python, pass a path object to the emulator.
 
-1. **`uc386.dos_emu` (Python)**:
+```python
+from pathlib import Path
+from uc386.dos_emu import run
 
-   ```python
-   from uc386.dos_emu import run
-   res = run("echo.bin", argv=["echo", "hi"])
-   print(res.stdout, res.exit_code)
-   ```
-
-2. **`test_addons.py`** (golden tests, requires `pip install uc386`):
-
-   ```sh
-   python test_addons.py            # all addons
-   python test_addons.py --name wc  # one addon
-   python test_addons.py -v         # show stdout/exit on PASS
-   ```
-
-   Each addon's expected argv / stdin / stdout / exit code lives in
-   `src/<name>/manifest.toml`. The runner compares stdout + exit
-   code to those fields.
-
-3. **DOS / DOSBox / real hardware** — use `exe/<name>.exe`. Those
-   are self-contained MZ+LE executables with the DOS/32A extender
-   bound in, and run unmodified on FreeDOS, DOSBox, dosiz, and real
-   DOS:
-
-   ```sh
-   dosbox exe/echo.exe
-   ```
-
-   The top-level `*.bin` files are flat-32 images with a uc386
-   `_start_stub` entry, **not** COM/EXE format — those only run
-   under `dos_emu` or a custom loader.
+result = run(Path("echo.bin"), argv=["echo", "hi"])
+print(result.stdout, result.exit_code)
+```
 
 ## Rebuild from source
 
-The `src/<name>/` tree contains everything needed to rebuild each
-addon. Most are single-file C programs; `awk-bwk` ships upstream
-fetch.sh + build.sh that pull the [one-true-awk][bwk] master and
-compile it through uc386.
-
-[bwk]: https://github.com/onetrueawk/awk
-
-```sh
-git clone https://github.com/avwohl/uc386
-cd uc386 && python3 -m venv .venv
-.venv/bin/pip install pytest unicorn upyle -e .
-
-# Then for any in-tree addon: drop its sources + manifest into
-# addons/gnu/<name>/ in the uc386 checkout (or replace this
-# tarball's sources back into a checkout) and run:
-.venv/bin/python -m addons.harness.build gnu all
-
-# ...and to rebuild the .exe variants:
-.venv/bin/python -m addons.harness.exe addons/gnu/echo/main.c -o echo.exe
-```
-
-For the upstream awk port:
+Use the [uc386 checkout](https://github.com/avwohl/uc386) for the
+build harness and compiler headers. Select the revision that matches
+the archive. For local changes, copy the corresponding source files
+from `src/<name>/` into `addons/gnu/<name>/` in your working copy.
+Install NASM and run these commands from the checkout.
 
 ```sh
-cd src/awk-bwk
-./fetch.sh        # downloads upstream into upstream/
-./build.sh        # bison + maketab + uc386 → build/awk.bin
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install pytest unicorn upyle -e .
+python -m addons.harness.build gnu all
+python -m addons.harness.exe addons/gnu/echo/main.c -o echo.exe
 ```
 
-## Inventory
+For BWK awk, use a Unix shell, Bison and a host C compiler.
+If `src/awk-bwk/upstream/` is present, copy it into
+`addons/gnu/awk-bwk/` before building to use those sources.
+Otherwise run `addons/gnu/awk-bwk/fetch.sh` first.
+
+```sh
+addons/gnu/awk-bwk/build.sh
+python -m pytest addons/gnu/awk-bwk/test_awk_smoke.py -q
+```
+
+## Programs
+
+The 17 manifest programs are listed below. The packager adds
+`awk.bin` separately when the BWK port has been built.
 
 | Addon       | Source         | Notes                                         |
 |-------------|----------------|-----------------------------------------------|
@@ -114,21 +83,11 @@ cd src/awk-bwk
 | sbase-cat   | sbase upstream | via `_sbase_shim/util.c`                      |
 | sbase-head  | sbase upstream | via `_sbase_shim/util.c`                      |
 | sbase-tee   | sbase upstream | via `_sbase_shim/util.c`                      |
-| awk         | one-true-awk   | full BWK awk (~107 KB — 6 KLoC source)        |
+| awk         | one-true-awk   | BWK awk (optional image)                      |
 
 ## Licenses
 
-- **In-tree addons** (argv_probe, basename, cat, dirname, echo,
-  factor, false, head, open_test, strtol_test, tail, true, wc, yes): GPL-3.0
-  (matches the parent uc386 repo). See `LICENSE`.
-- **sbase-cat / sbase-head / sbase-tee**: ISC (sbase upstream
-  license). See `SBASE-LICENSE` and `src/_sbase_shim/LICENSE`.
-- **awk-bwk**: Lucent free / public-source licence (BWK awk
-  upstream). See `AWK-LICENSE`. When `awk.bin` ships, the
-  matching one-true-awk source tree ships under
-  `src/awk-bwk/upstream/` so the binary always travels with the
-  source it was built from.
-- **gawk** (folder is documentation-only — no binary ships):
-  full GNU gawk would need a regex engine and gnulib subset; see
-  `src/gawk/NOTES.md`. The shipped `awk` (BWK) covers the spirit
-  of "include awk" from `docs/addons.txt`.
+- In-tree programs use GPL-3.0-or-later. See `LICENSE`.
+- For the three sbase ports, see `SBASE-LICENSE` and `src/_sbase_shim/`.
+- For BWK awk, see `AWK-LICENSE` and `src/awk-bwk/upstream/` when
+  included. `src/gawk/NOTES.md` describes the separate GNU awk work.

@@ -1,4 +1,4 @@
-/* signal.h - Signal handling for uc80/CP-M */
+/* signal.h - Signal handling for DOS */
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 
@@ -87,7 +87,7 @@ int sigaction(int signum, const struct sigaction *act,
 /* Set signal handler - returns previous handler or SIG_ERR on error */
 sig_handler_t signal(int sig, sig_handler_t handler);
 
-/* Raise a signal - returns 0 on success, non-zero on error */
+/* A call to raise restores SIG_DFL before it calls the handler. */
 int raise(int sig);
 
 #endif /* _SIGNAL_H */

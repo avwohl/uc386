@@ -1757,11 +1757,11 @@ ___builtin_ffsll:
 ___builtin_popcountll:
         push    ebp
         mov     ebp, esp
-        push    [ebp + 8]
+        push    dword [ebp + 8]
         call    ___builtin_popcount
         add     esp, 4
         push    eax
-        push    [ebp + 12]
+        push    dword [ebp + 12]
         call    ___builtin_popcount
         add     esp, 4
         pop     ecx
@@ -3473,17 +3473,19 @@ _pow:
 ; ---- signal / raise -------------------------------------------------------
 ; signal(int signum, void (*handler)(int)) → previous handler.
 ; Stores handler in _signal_handlers[signum]. Returns the previous
-; entry. Validates signum in [0, 32).
+; entry. Accept the signal numbers in signal.h.
 _signal:
         push    ebp
         mov     ebp, esp
         push    ebx
         mov     eax, [ebp + 8]
-        cmp     eax, 32
-        jge     .err
-        cmp     eax, 0
-        jl      .err
+        cmp     eax, 16
+        ja      .err
+        test    eax, eax
+        jz      .err
         mov     ecx, [ebp + 12]
+        cmp     ecx, -1              ; SIG_ERR is not a handler
+        je      .err
         mov     edx, [_signal_handlers + eax*4]
         mov     [_signal_handlers + eax*4], ecx
         ; Notify the harness so hardware exceptions (INT 0 = SIGFPE)
@@ -3512,16 +3514,24 @@ _raise:
         mov     ebp, esp
         push    ebx
         mov     ebx, [ebp + 8]
-        cmp     ebx, 32
-        jge     .err
-        cmp     ebx, 0
-        jl      .err
+        cmp     ebx, 16
+        ja      .err
+        test    ebx, ebx
+        jz      .err
         mov     edx, [_signal_handlers + ebx*4]
         test    edx, edx
         jz      .nohand
+        cmp     edx, 1               ; SIG_IGN
+        je      .done
+        ; Restore SIG_DFL before the call. A handler can reinstall itself.
+        push    dword 0
         push    ebx
-        call    edx
+        call    _signal
+        add     esp, 8
+        push    ebx
+        call    eax
         add     esp, 4
+.done:
         xor     eax, eax
         pop     ebx
         mov     esp, ebp
@@ -4765,6 +4775,18 @@ _system:
         jnz     .have_comspec
         mov     eax, __system_default_path
 .have_comspec:
+        cmp     dword [ebp + 8], 0
+        jne     .run
+        ; system(NULL) checks for a command processor without starting it.
+        mov     edx, eax
+        mov     ax, 4300h
+        int     21h
+        mov     eax, 0
+        jc      .done
+        test    cx, 10h                      ; directory
+        setz    al
+        jmp     .done
+.run:
         ; Copy the path to our static buffer (in case getenv returned
         ; a pointer into the env block — we want a stable buffer).
         mov     esi, eax
@@ -4853,9 +4875,21 @@ _system:
         pop     ebp
         ret
 
-; ---- setlocale(category, locale): always return "C" -------------------------
+; The default locale and the only supported locale are both C.
 _setlocale:
+        xor     eax, eax
+        cmp     dword [esp + 4], 5           ; LC_ALL through LC_TIME
+        ja      .done
+        mov     ecx, [esp + 8]
+        test    ecx, ecx
+        jz      .ok
+        cmp     byte [ecx], 0
+        je      .ok
+        cmp     word [ecx], 'C'             ; C followed by NUL
+        jne     .done
+.ok:
         mov     eax, _locale_C
+.done:
         ret
 
 ; ---- stat / fstat / lstat — minimal DOS-side implementation ----------------
@@ -5903,32 +5937,33 @@ __stdio_take_byte:
         ret
 
 ; ---- mbtowc / wctomb: 1-byte-per-char passthrough (no UTF-8) -----------------
+_mblen:
+        push    dword [esp + 8]             ; n
+        push    dword [esp + 8]             ; s
+        push    dword 0
+        call    _mbtowc
+        add     esp, 12
+        ret
+
 _mbtowc:
-        push    ebp
-        mov     ebp, esp
-        mov     eax, [ebp + 8]              ; pwc
-        test    eax, eax
-        jz      .ret_one                    ; pwc==NULL → just probe
-        mov     ecx, [ebp + 12]             ; src
-        test    ecx, ecx
-        jz      .ret_zero                   ; src==NULL → no shift state
-        movzx   edx, byte [ecx]
-        mov     [eax], edx
-        test    edx, edx
-        jz      .ret_zero                   ; null byte → return 0
-        mov     eax, 1
-        mov     esp, ebp
-        pop     ebp
-        ret
-.ret_one:
-        mov     eax, 1
-        mov     esp, ebp
-        pop     ebp
-        ret
-.ret_zero:
         xor     eax, eax
-        mov     esp, ebp
-        pop     ebp
+        mov     ecx, [esp + 8]              ; s
+        test    ecx, ecx
+        jz      .done                       ; no shift state
+        cmp     dword [esp + 12], 0
+        je      .incomplete
+        movzx   edx, byte [ecx]
+        mov     ecx, [esp + 4]              ; pwc
+        test    ecx, ecx
+        jz      .length
+        mov     [ecx], dx                   ; DOS wchar_t is 16 bits
+.length:
+        test    edx, edx
+        setnz   al
+.done:
+        ret
+.incomplete:
+        mov     eax, -1
         ret
 
 _wctomb:

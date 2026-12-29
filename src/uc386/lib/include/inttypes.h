@@ -62,8 +62,8 @@ typedef struct {
 #define PRIdLEAST16 PRId16
 #define PRIdLEAST32 PRId32
 #define PRIdLEAST64 PRId64
-#define PRIdFAST8   PRId16
-#define PRIdFAST16  PRId16
+#define PRIdFAST8   PRId32
+#define PRIdFAST16  PRId32
 #define PRIdFAST32  PRId32
 #define PRIdFAST64  PRId64
 #define PRIdMAX     __UC80_PRIMAX "d"
@@ -77,8 +77,8 @@ typedef struct {
 #define PRIiLEAST16 PRIi16
 #define PRIiLEAST32 PRIi32
 #define PRIiLEAST64 PRIi64
-#define PRIiFAST8   PRIi16
-#define PRIiFAST16  PRIi16
+#define PRIiFAST8   PRIi32
+#define PRIiFAST16  PRIi32
 #define PRIiFAST32  PRIi32
 #define PRIiFAST64  PRIi64
 #define PRIiMAX     __UC80_PRIMAX "i"
@@ -93,8 +93,8 @@ typedef struct {
 #define PRIoLEAST16 PRIo16
 #define PRIoLEAST32 PRIo32
 #define PRIoLEAST64 PRIo64
-#define PRIoFAST8   PRIo16
-#define PRIoFAST16  PRIo16
+#define PRIoFAST8   PRIo32
+#define PRIoFAST16  PRIo32
 #define PRIoFAST32  PRIo32
 #define PRIoFAST64  PRIo64
 #define PRIoMAX     __UC80_PRIMAX "o"
@@ -108,8 +108,8 @@ typedef struct {
 #define PRIuLEAST16 PRIu16
 #define PRIuLEAST32 PRIu32
 #define PRIuLEAST64 PRIu64
-#define PRIuFAST8   PRIu16
-#define PRIuFAST16  PRIu16
+#define PRIuFAST8   PRIu32
+#define PRIuFAST16  PRIu32
 #define PRIuFAST32  PRIu32
 #define PRIuFAST64  PRIu64
 #define PRIuMAX     __UC80_PRIMAX "u"
@@ -123,8 +123,8 @@ typedef struct {
 #define PRIxLEAST16 PRIx16
 #define PRIxLEAST32 PRIx32
 #define PRIxLEAST64 PRIx64
-#define PRIxFAST8   PRIx16
-#define PRIxFAST16  PRIx16
+#define PRIxFAST8   PRIx32
+#define PRIxFAST16  PRIx32
 #define PRIxFAST32  PRIx32
 #define PRIxFAST64  PRIx64
 #define PRIxMAX     __UC80_PRIMAX "x"
@@ -138,8 +138,8 @@ typedef struct {
 #define PRIXLEAST16 PRIX16
 #define PRIXLEAST32 PRIX32
 #define PRIXLEAST64 PRIX64
-#define PRIXFAST8   PRIX16
-#define PRIXFAST16  PRIX16
+#define PRIXFAST8   PRIX32
+#define PRIXFAST16  PRIX32
 #define PRIXFAST32  PRIX32
 #define PRIXFAST64  PRIX64
 #define PRIXMAX     __UC80_PRIMAX "X"
@@ -154,8 +154,8 @@ typedef struct {
 #define SCNdLEAST16 SCNd16
 #define SCNdLEAST32 SCNd32
 #define SCNdLEAST64 SCNd64
-#define SCNdFAST8   SCNd16
-#define SCNdFAST16  SCNd16
+#define SCNdFAST8   SCNd32
+#define SCNdFAST16  SCNd32
 #define SCNdFAST32  SCNd32
 #define SCNdFAST64  SCNd64
 #define SCNdMAX     __UC80_PRIMAX "d"
@@ -169,8 +169,8 @@ typedef struct {
 #define SCNiLEAST16 SCNi16
 #define SCNiLEAST32 SCNi32
 #define SCNiLEAST64 SCNi64
-#define SCNiFAST8   SCNi16
-#define SCNiFAST16  SCNi16
+#define SCNiFAST8   SCNi32
+#define SCNiFAST16  SCNi32
 #define SCNiFAST32  SCNi32
 #define SCNiFAST64  SCNi64
 #define SCNiMAX     __UC80_PRIMAX "i"
@@ -185,8 +185,8 @@ typedef struct {
 #define SCNoLEAST16 SCNo16
 #define SCNoLEAST32 SCNo32
 #define SCNoLEAST64 SCNo64
-#define SCNoFAST8   SCNo16
-#define SCNoFAST16  SCNo16
+#define SCNoFAST8   SCNo32
+#define SCNoFAST16  SCNo32
 #define SCNoFAST32  SCNo32
 #define SCNoFAST64  SCNo64
 #define SCNoMAX     __UC80_PRIMAX "o"
@@ -200,8 +200,8 @@ typedef struct {
 #define SCNuLEAST16 SCNu16
 #define SCNuLEAST32 SCNu32
 #define SCNuLEAST64 SCNu64
-#define SCNuFAST8   SCNu16
-#define SCNuFAST16  SCNu16
+#define SCNuFAST8   SCNu32
+#define SCNuFAST16  SCNu32
 #define SCNuFAST32  SCNu32
 #define SCNuFAST64  SCNu64
 #define SCNuMAX     __UC80_PRIMAX "u"
@@ -215,8 +215,8 @@ typedef struct {
 #define SCNxLEAST16 SCNx16
 #define SCNxLEAST32 SCNx32
 #define SCNxLEAST64 SCNx64
-#define SCNxFAST8   SCNx16
-#define SCNxFAST16  SCNx16
+#define SCNxFAST8   SCNx32
+#define SCNxFAST16  SCNx32
 #define SCNxFAST32  SCNx32
 #define SCNxFAST64  SCNx64
 #define SCNxMAX     __UC80_PRIMAX "x"

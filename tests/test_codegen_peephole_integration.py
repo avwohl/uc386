@@ -91,6 +91,48 @@ def test_indirect_call_collapse_codegen_integration():
     assert "mov     eax, [ebp + 8]\n        call    eax" not in asm
 
 
+def test_negative_index_uses_signed_displacement_for_load_and_push():
+    src = """
+        union Value { int *ptr; int n; };
+        int *previous(union Value *sp) { return sp[-3].ptr; }
+        void take(int *p);
+        void pass_previous(union Value *sp) { take(sp[-3].ptr); }
+        int main(void) { return 0; }
+    """
+    asm = CodeGenerator().generate(parse(src, "test.c"))
+    assert "mov     eax, [eax - 12]" in asm
+    assert "push    dword [eax - 12]" in asm
+
+
+@pytest.mark.parametrize("index,disp,address", [
+    ("0xfffffffe", "+ 8", "[eax]"),
+    ("0x20000000", "+ 1", "[eax - 2147483647]"),
+    ("-0x20000000", "- 1", "[eax + 2147483647]"),
+])
+def test_folded_index_wraps_only_in_address_operands(index, disp, address):
+    data = "        db      '[eax + 17179869172]', 0"
+    asm = (
+        "_f:\n"
+        f"        mov     ecx, {index}\n"
+        f"        movzx   eax, byte [eax + ecx*4 {disp}]\n"
+        "        ret\n"
+        "        section .data\n"
+        f"{data}\n"
+    )
+    out = DosPeepholeOptimizer().optimize(asm)
+    assert f"movzx   eax, byte {address}" in out
+    assert data in out
+
+
+def test_folded_pointer_store_uses_signed_offset():
+    src = """
+        void copy(int *sp) { sp[-2] = sp[0]; }
+        int main(void) { int a[3] = {0, 0, 7}; copy(a + 2); return a[0] != 7; }
+    """
+    asm = CodeGenerator().generate(parse(src, "test.c"))
+    assert "mov     [eax - 8], ecx" in asm
+
+
 @pytest.mark.parametrize("value", [0, 43])
 @pytest.mark.parametrize("base", ["eax", "ebp + eax*4", "ebp"])
 def test_share_value_only_when_eax_is_free(base, value):

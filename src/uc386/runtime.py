@@ -14,23 +14,25 @@ _PARTS = {
     "format": {"__uc_format_float"},
     "scan": {"scanf", "fscanf", "sscanf", "vscanf", "vfscanf", "vsscanf"},
     "token": {"strtok"},
+    "locale": {"localeconv", "strcoll", "strxfrm"},
     "math_extra": {
         "fmin", "fmax", "cbrt", "sinf", "cosf", "tanf", "asinf", "acosf", "atanf",
         "atan2f", "sinhf", "coshf", "tanhf", "asinhf", "acoshf", "atanhf",
         "sqrtf", "cbrtf", "powf", "fabsf", "floorf", "ceilf", "truncf", "expf",
         "expm1f", "logf", "log2f", "log10f", "fminf", "fmaxf", "fmodf", "ldexpf",
     },
-    "calendar": {"time", "gmtime", "localtime", "mktime", "difftime"},
+    "calendar": {"time", "gmtime", "localtime", "mktime", "difftime",
+                 "asctime", "ctime", "strftime"},
 }
 C_SYMBOLS = set().union(*_PARTS.values())
 
 
 @lru_cache(maxsize=len(_PARTS))
 def _compile(name: str) -> str:
-    from .main import I386_DOS_PREDEFINES
+    from .main import target_predefines
 
     path = Path(__file__).parent / "lib" / (name + ".c")
-    pp = Preprocessor([str(path.parent / "include")], target_predefines=I386_DOS_PREDEFINES)
+    pp = Preprocessor([str(path.parent / "include")], target_predefines=target_predefines())
     source = pp.preprocess(path.read_text(), str(path))
     unit = parse(source, str(path))
     # The caller optimizes the combined assembly after it selects the routines.

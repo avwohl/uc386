@@ -1,34 +1,22 @@
 """Compile independent C examples and check the results in the DOS emulator."""
 
-from pathlib import Path
-
 import pytest
 
-from uc386 import main
-from uc386.dos_emu import assemble_and_run
 
-INCLUDE = Path(main.__file__).parent / "lib/include"
-
-
-@pytest.fixture
-def execute(tmp_path):
-    pytest.importorskip("unicorn")
-
-    def run(*texts, flags=(), expected="", **kwargs):
-        files = []
-        for i, text in enumerate(texts):
-            path = tmp_path / f"file{i}.c"
-            path.write_text(text)
-            files.append(str(path))
-        asm = tmp_path / "out.asm"
-        assert main.main(["-I", str(INCLUDE), *flags, *files, "-o", str(asm)]) == 0
-        result = assemble_and_run(asm, bundle_libc=False, **kwargs)
-        assert not result.error, result.error
-        assert result.exit_code == 0, result.stdout
-        assert result.stdout.replace("\r\n", "\n") == expected
-        return asm.read_text()
-
-    return run
+def test_memory_functions_accept_int_and_use_low_byte(execute):
+    execute("""
+        #include <string.h>
+        int main(void) {
+            unsigned char data[5] = { 1, 2, 3, 4, 5 };
+            if (memset(data + 1, -1, 3) != data + 1) return 1;
+            if (data[0] != 1 || data[1] != 255 || data[2] != 255 ||
+                data[3] != 255 || data[4] != 5) return 2;
+            if (memchr(data, -1, 5) != data + 1) return 3;
+            if (memchr(data, 0x105, 4)) return 4;
+            if (memchr(data, 0x105, 5) != data + 4) return 5;
+            return 0;
+        }
+    """, flags=("-Werror=constant-conversion",))
 
 
 @pytest.mark.parametrize("flags", [(), ("--no-ast-optimize",)])

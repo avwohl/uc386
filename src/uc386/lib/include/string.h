@@ -22,6 +22,8 @@ typedef unsigned short size_t;
 /* String examination */
 size_t strlen(const char *s);
 int strcmp(const char *s1, const char *s2);
+int strcoll(const char *s1, const char *s2);
+size_t strxfrm(char *dest, const char *src, size_t n);
 int strncmp(const char *s1, const char *s2, size_t n);
 char *strchr(const char *s, int c);
 char *strrchr(const char *s, int c);
@@ -41,12 +43,9 @@ char *strtok(char *str, const char *delim);
 /* Memory functions */
 void *memcpy(void *dest, const void *src, size_t n);
 void *memmove(void *dest, const void *src, size_t n);
-/* C99 declares c as int; we use unsigned char so that under --int=32 the
- * stack offset of n stays where the asm libc expects it (libc only reads the
- * low byte of c anyway). */
-void *memset(void *s, unsigned char c, size_t n);
+void *memset(void *s, int c, size_t n);
 int memcmp(const void *s1, const void *s2, size_t n);
-void *memchr(const void *s, unsigned char c, size_t n);
+void *memchr(const void *s, int c, size_t n);
 
 /* Error string */
 char *strerror(int errnum);

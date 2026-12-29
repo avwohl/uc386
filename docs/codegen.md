@@ -41,6 +41,44 @@ as `_is_long_long`.
 - A function has separate stacks for `break` and `continue`. A `switch`
   inside a loop changes only the target of `break`. The generator collects
   labels before the first forward `goto`.
+- Each block-scope static declaration gets a separate label. The generator
+  saves the visible static names at that declaration. It uses those names
+  later to emit addresses, array offsets and `sizeof` values in `.data`.
+
+## Integer constants
+
+The driver uses uc_core to select the type of each literal before the
+optimizer runs. A decimal literal without a `U` suffix must fit a signed
+type. For example, write `18446744073709551615ULL` for the largest
+`unsigned long long`. An out-of-range literal is an error even in `sizeof`.
+
+The driver warns if an implicit conversion of a literal changes its value.
+For example, `unsigned short n = 70000;` stores 4464 on the 386. The warning
+shows the source line, destination width and both values. Use
+`-Werror=constant-conversion` to stop before assembly output. Use an
+explicit cast when you intend the conversion.
+
+The check covers literals with optional unary signs in initializers,
+assignments, fixed function arguments and returns. It checks array elements
+and fields when their types are known. It does not evaluate arbitrary
+expressions or infer a destination for variadic arguments.
+
+## C23 and DOS headers
+
+- `<stddef.h>` defines `nullptr_t`. It has the size and alignment of
+  `void *` and a distinct type in `_Generic`.
+- `<stdbit.h>` supplies the C23 bit operations for the five standard
+  unsigned integer types. The generic macros evaluate their argument once.
+- `wchar_t` is an unsigned 16-bit value. `wint_t` and `sig_atomic_t` are
+  signed 32-bit values. The fast integer types for 8, 16 and 32 bits use
+  the 32-bit register width.
+- The C locale compares unsigned bytes. `strxfrm` returns the full length
+  without the terminator. The calendar uses English names. DOS supplies
+  no time zone, so `strftime` emits no text for `%z` and `%Z`. An unsupported
+  conversion or insufficient buffer space returns zero.
+- `raise` calls the handler synchronously. It restores `SIG_DFL` before
+  the call. A handler can install itself again. `SIG_IGN` leaves the
+  signal ignored.
 
 ## Calls and returns
 
@@ -51,6 +89,10 @@ The compiler rounds structure arguments up to a multiple of four bytes.
 For a structure return, the caller supplies a hidden first argument
 (`__retptr__`). The callee writes the result through that pointer and
 returns the pointer in EAX.
+
+`va_start(ap)` uses the first slot after the fixed arguments. This accounts
+for the hidden return pointer and the padded size of each parameter.
+The two-argument form uses the same slot and ignores the second expression.
 
 A direct call uses `call _name`. For an indirect call, the compiler
 evaluates the function pointer after the arguments. The expressions
@@ -64,6 +106,11 @@ See `__stdio_flag_ptr` and `__set_errno_dos` in the
 A store can still need EAX for its address even when EAX is dead
 after the store. [The address checks](../src/uc386/_peephole.py)
 apply to both assembly passes.
+
+For a constant array index, the optimizer adds the scaled index to the
+displacement and keeps the low 32 bits. It writes the result as a signed
+offset for NASM. For example, a load of `p[-3]` with four-byte elements
+uses `[eax - 12]` when EAX holds `p`. The same rule applies to a push.
 
 ## Startup and console output
 

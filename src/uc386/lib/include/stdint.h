@@ -186,4 +186,15 @@ typedef uint64_t uintmax_t;
 #define PTRDIFF_MAX  INT32_MAX
 #endif
 
+/* DOS uses a 16-bit unsigned wchar_t and a signed int for wint_t
+ * and sig_atomic_t. */
+#ifndef WCHAR_MIN
+#define WCHAR_MIN 0
+#define WCHAR_MAX 65535U
+#endif
+#define WINT_MIN INT32_MIN
+#define WINT_MAX INT32_MAX
+#define SIG_ATOMIC_MIN INT32_MIN
+#define SIG_ATOMIC_MAX INT32_MAX
+
 #endif /* _STDINT_H */

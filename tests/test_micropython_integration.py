@@ -28,7 +28,26 @@ from pathlib import Path
 
 import pytest
 
-from uc386.dos_emu import run
+from uc386.dos_emu import bundle_text, run
+
+
+@pytest.mark.parametrize("selective", [True, False])
+def test_packet_callback_linkage(selective):
+    callback = "_uc386dos_pktdrv_dpmi_thunk_c"
+    # The port needs both the DPMI call helper and the callback wrapper.
+    program = """        bits 32
+        section .text
+_main:
+        call    _dpmi0301_call_shallow
+        mov     eax, _uc386dos_pktdrv_dpmi_thunk
+        ret
+"""
+    external = bundle_text(program, selective_libc=selective)
+    assert f"extern  {callback}" in external
+    linked = bundle_text(program + f"{callback}:\n        ret\n", selective_libc=selective)
+    assert f"extern  {callback}" not in linked
+    assert f"call    {callback}" in linked
+    assert linked.count(f"{callback}:") == 1
 
 
 def _find_bin() -> Path | None:
